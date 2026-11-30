@@ -1,6 +1,9 @@
 (function () {
   'use strict';
-  const CFG = Object.assign({ supabaseUrl: '', supabaseKey: '', ownerEmail: 'james@processperfect.com.au', ownerName: 'James Russell' }, window.EPB_CONFIG || {});
+  const CFG = Object.assign({ supabaseUrl: '', supabaseKey: '', ownerEmail: 'james@processperfect.com.au', ownerName: 'James Russell', viewerEmails: ['juno@processperfect.com.au'] }, window.EPB_CONFIG || {});
+  // viewers (30 Nov): read-only access. the database enforces it (RLS select-only for epb_private.viewers); the UI just hides edit controls.
+  let VIEWER = false;
+  const WRITE_ACTS = ['toggle', 'newcommit', 'delcommit', 'newsession', 'newentry', 'newrole', 'delrole', 'snapshot', 'actions2commit'];
   const { FORMS, PAGES, ENTRIES, ROLE, PILLARS } = window.EPB_DEFS;
   const TABLES = ['sessions', 'forms', 'commitments', 'pages', 'entries', 'pillar_snapshots', 'role_sheets'];
   const $ = s => document.querySelector(s);
@@ -36,13 +39,36 @@
     async del(t, id) { const { error } = await sb.from(t).delete().eq('id', id); if (error) throw error; S[t] = S[t].filter(r => r.id !== id); },
     async bulk(t, rows) { if (!rows.length) return; const { data, error } = await sb.from(t).insert(rows).select(); if (error) throw error; S[t] = S[t].concat(data); }
   };
+  // read-only store for viewers: keeps in-memory placeholders (e.g. an empty form page) but never writes to the database.
+  const ReadOnly = {
+    name: 'read-only',
+    load: () => Remote.load(),
+    async put(t, row) { const a = S[t]; if (!a.some(r => r.id === row.id)) a.push(row); return row; },
+    async del() { toast('read-only: viewing ' + CFG.ownerName.split(' ')[0] + '\'s playbook'); },
+    async bulk() {}
+  };
+  function lockForViewer() {
+    if (!VIEWER) return;
+    const app = $('#app');
+    app.querySelectorAll('input, textarea, select').forEach(el => { if (el.id !== 'tzsel') { el.disabled = true; el.readOnly = true; } });
+    app.querySelectorAll('[data-addrow], [data-rate], [data-libchk], [data-act-status]').forEach(el => { el.style.pointerEvents = 'none'; if (el.matches('[data-addrow]')) el.style.display = 'none'; });
+    app.querySelectorAll('[data-act]').forEach(el => { if (WRITE_ACTS.includes(el.dataset.act)) el.style.display = 'none'; });
+    app.querySelectorAll('a.tag').forEach(el => { if (el.textContent.trim() === 'edit') el.textContent = 'view'; });
+  }
+  function viewerBanner() {
+    if (document.getElementById('robanner')) return;
+    const b = document.createElement('div'); b.id = 'robanner';
+    b.style.cssText = 'background:#fff4d6;color:#5a4200;border-bottom:1px solid #e8d49a;padding:8px 14px;font-size:13px;text-align:center';
+    b.textContent = 'viewing ' + CFG.ownerName.split(' ')[0] + '\'s playbook (read-only)';
+    const top = $('#top'); top.parentNode.insertBefore(b, top.nextSibling);
+  }
   const timers = {};
-  function saveSoon(t, row) { const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { await store.put(t, row); flash(); }, 500); }
+  function saveSoon(t, row) { if (VIEWER) return; const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { await store.put(t, row); flash(); }, 500); }
   function flash() { const el = $('#savedflag'); if (el) { el.textContent = 'saved'; setTimeout(() => el.textContent = '', 1200); } }
   function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); }
 
   async function seedIfEmpty() {
-    if (S.sessions.length) return;
+    if (VIEWER || S.sessions.length) return;
     if (store === Remote) { // first synced sign-in: move anything typed in local mode up to the cloud instead of seeding
       const local = {}; TABLES.forEach(t => local[t] = JSON.parse(localStorage.getItem('epb:' + t) || '[]'));
       if (local.sessions.length) { for (const t of TABLES) await store.bulk(t, local[t].map(r => { const x = Object.assign({}, r); delete x.owner_id; return x; })); TABLES.forEach(t => localStorage.removeItem('epb:' + t)); return; }
@@ -112,7 +138,7 @@
       const a = e.target.closest('[data-addrow]'); if (a && CUR) { const k = a.dataset.addrow; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); const f = allFields(CUR.def).find(x => x.k === k); while (arr.length < (f.min || 1)) arr.push({}); arr.push({}); saveSoon(CUR.table, CUR.row); rerender(); return; }
       const lc = e.target.closest('[data-libchk]'); if (lc && CUR) { const k = lc.dataset.libchk; CUR.obj[k] = CUR.obj[k] ? '' : dayKey(now().toISOString()); saveSoon(CUR.table, CUR.row); rerender(); return; }
       const r = e.target.closest('[data-rate]'); if (r && CUR) { const [k, n] = r.dataset.rate.split(':'); CUR.obj[k + '_rating'] = +n; saveSoon(CUR.table, CUR.row); rerender(); return; }
-      const act = e.target.closest('[data-act]'); if (act) ACTIONS[act.dataset.act](act.dataset, act);
+      const act = e.target.closest('[data-act]'); if (act) { if (VIEWER && WRITE_ACTS.includes(act.dataset.act)) return toast('read-only'); ACTIONS[act.dataset.act](act.dataset, act); }
     };
   }
 
@@ -127,7 +153,7 @@
     const days = ns ? Math.ceil((new Date(ns.starts_at) - now()) / 864e5) : 0;
     const upcoming = S.commitments.filter(c => !isDone(c) && c.status !== 'dropped').sort((a, b) => (a.slot_start || a.due_at || '9').localeCompare(b.slot_start || b.due_at || '9'));
     const byDay = {}; upcoming.forEach(c => { const k = c.slot_start ? dayKey(c.slot_start) : 'unscheduled'; (byDay[k] = byDay[k] || []).push(c); });
-    return `<h1>hey james.</h1>
+    return `<h1>${VIEWER ? esc(CFG.ownerName.split(' ')[0].toLowerCase()) + '\'s week.' : 'hey james.'}</h1>
     ${ns ? `<div class="card hero"><div class="muted">NEXT SESSION ${ns.number} · ${esc(ns.coach)}</div><div class="big">${esc(both(ns.starts_at))}</div>
       <div class="muted">${days > 0 ? days + ' day' + (days > 1 ? 's' : '') + ' to go' : 'today'} · ${esc(ns.notes || '')}</div>
       <div style="margin:12px 0 6px" class="row"><span class="sp">commitments done</span><b>${done}/${cs.length}</b></div><div class="bar"><i style="width:${pct(done, cs.length)}%"></i></div>
@@ -340,7 +366,7 @@
     if (r === 'page') await ensurePage(a);
     document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'sessions', page: 'book', entries: 'book', entry: 'book', role: 'roles' }[r] || r)));
     const render = () => { CUR = null; $('#app').innerHTML = (V[r] || V.today)(a, b); };
-    render(); bindEditor(render); window.scrollTo(0, 0);
+    render(); lockForViewer(); bindEditor(() => { render(); lockForViewer(); }); window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
 
@@ -371,14 +397,24 @@
     await store.load(); await seedIfEmpty(); route();
   }
   async function afterSignIn(session) {
-    if ((session.user.email || '').toLowerCase() !== CFG.ownerEmail.toLowerCase()) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
-    store = Remote; $('#mode').textContent = 'synced'; $('#nav').style.display = '';
+    const em = (session.user.email || '').toLowerCase();
+    const isOwner = em === CFG.ownerEmail.toLowerCase();
+    VIEWER = !isOwner && (CFG.viewerEmails || []).map(x => x.toLowerCase()).includes(em);
+    if (!isOwner && !VIEWER) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
+    localStorage.setItem('epb:email', em);
+    store = VIEWER ? ReadOnly : Remote; $('#mode').textContent = VIEWER ? 'read-only' : 'synced'; $('#nav').style.display = '';
+    if (VIEWER) { viewerBanner(); document.body.classList.add('ro'); }
     await store.load(); await seedIfEmpty(); route();
   }
   let cooldownUntil = 0;
   function loginView(msg) {
     $('#nav').style.display = 'none';
-    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><p>we'll email <b>${esc(CFG.ownerEmail)}</b> a 6-digit code (and a link).</p>
+    const allowed = [CFG.ownerEmail].concat(CFG.viewerEmails || []);
+    const last = localStorage.getItem('epb:email');
+    const pre = allowed.includes(last) ? last : CFG.ownerEmail;
+    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><label class="f" for="em">your email</label>
+      <select id="em">${allowed.map(x => `<option ${x === pre ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+      <p>we'll email you a 6-digit code (and a link).</p>
       ${msg ? `<p class="muted" id="lmsg">${esc(msg)}</p>` : ''}
       <button class="btn" id="go">email me a code</button><p class="muted" id="st"></p>
       <label class="f" for="otp">code from the email</label>
@@ -390,7 +426,7 @@
     tick();
     go.onclick = async () => {
       if (go.disabled) return; go.disabled = true; st.textContent = 'sending…';
-      const { error } = await sb.auth.signInWithOtp({ email: CFG.ownerEmail, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+      const { error } = await sb.auth.signInWithOtp({ email: $('#em').value, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
       const wait = error && /after (\d+) seconds/.exec(error.message || '');
       cooldownUntil = Date.now() + (wait ? +wait[1] : 60) * 1000;
       st.textContent = error ? (wait ? 'a code was sent recently. check your inbox, or wait ' + wait[1] + 's.' : error.message) : 'sent. check your inbox for the code.';
@@ -400,7 +436,7 @@
       const token = ($('#otp').value || '').replace(/\D/g, '');
       if (token.length < 6) { st.textContent = 'enter the code from the email.'; return; }
       $('#vf').disabled = true; st.textContent = 'checking…';
-      const { data, error } = await sb.auth.verifyOtp({ email: CFG.ownerEmail, token, type: 'email' });
+      const { data, error } = await sb.auth.verifyOtp({ email: $('#em').value, token, type: 'email' });
       $('#vf').disabled = false;
       if (error || !data.session) { st.textContent = error ? error.message : 'that code didn\'t work. get a new one.'; return; }
       cleanUrl(); afterSignIn(data.session);
