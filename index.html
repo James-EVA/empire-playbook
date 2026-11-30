@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Empire Playbook · James Russell</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top"><div class="brand"><span class="dot"></span>EMPIRE PLAYBOOK</div><div id="mode"></div></header>
+<main id="app"><p class="muted pad">loading…</p></main>
+<nav id="nav">
+  <a href="#today" data-r="today">today</a>
+  <a href="#commitments" data-r="commitments">commit</a>
+  <a href="#sessions" data-r="sessions">sessions</a>
+  <a href="#book" data-r="book">handbook</a>
+  <a href="#roles" data-r="roles">roles</a>
+</nav>
+<div id="modal" hidden></div>
+
+<script src="config.js"></script>
+<script src="vendor/supabase-2.119.2.js"></script>
+<script src="vendor/html2pdf-0.10.3.bundle.min.js"></script>
+<script src="seed.js"></script>
+<script src="defs.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

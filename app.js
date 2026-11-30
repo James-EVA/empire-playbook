@@ -1,0 +1,366 @@
+(function () {
+  'use strict';
+  const CFG = Object.assign({ supabaseUrl: '', supabaseKey: '', ownerEmail: 'james@processperfect.com.au', ownerName: 'James Russell' }, window.EPB_CONFIG || {});
+  const { FORMS, PAGES, ENTRIES, ROLE, PILLARS } = window.EPB_DEFS;
+  const TABLES = ['sessions', 'forms', 'commitments', 'pages', 'entries', 'pillar_snapshots', 'role_sheets'];
+  const $ = s => document.querySelector(s);
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+  const S = {}; TABLES.forEach(t => S[t] = []);
+  let store, sb = null;
+
+  // ---------- time ----------
+  const TZ = { here: localStorage.getItem('epb:tz') || 'Asia/Manila', coach: 'Australia/Melbourne' };
+  const TZL = { 'Asia/Manila': 'PHT', 'Australia/Melbourne': 'AEDT', 'Australia/Sydney': 'AEDT', 'America/Los_Angeles': 'PT', 'America/New_York': 'ET', 'Australia/Brisbane': 'AEST' };
+  const fmt = (iso, tz, o) => iso ? new Intl.DateTimeFormat('en-AU', Object.assign({ timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }, o || {})).format(new Date(iso)).replace(/,/g, '') : '';
+  const fmtD = (iso, tz) => iso ? new Intl.DateTimeFormat('en-AU', { timeZone: tz || TZ.here, weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(iso)).replace(/,/g, '') : '';
+  const fmtT = (iso, tz) => iso ? new Intl.DateTimeFormat('en-AU', { timeZone: tz || TZ.here, hour: 'numeric', minute: '2-digit' }).format(new Date(iso)) : '';
+  const both = iso => iso ? `${fmt(iso, TZ.here)} ${TZL[TZ.here] || ''} · ${fmtT(iso, TZ.coach)} ${TZL[TZ.coach]}` : '';
+  const dayKey = iso => new Intl.DateTimeFormat('en-CA', { timeZone: TZ.here }).format(new Date(iso));
+  const toInput = iso => { if (!iso) return ''; const d = new Date(iso); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const fromInput = v => v ? new Date(v).toISOString() : null;
+  const now = () => new Date(window.EPB_NOW || Date.now());
+
+  // ---------- stores ----------
+  const Local = {
+    name: 'local',
+    async load() { TABLES.forEach(t => S[t] = JSON.parse(localStorage.getItem('epb:' + t) || '[]')); },
+    async put(t, row) { const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(row) : (a[i] = row); localStorage.setItem('epb:' + t, JSON.stringify(a)); return row; },
+    async del(t, id) { S[t] = S[t].filter(r => r.id !== id); localStorage.setItem('epb:' + t, JSON.stringify(S[t])); },
+    async bulk(t, rows) { for (const r of rows) await this.put(t, r); }
+  };
+  const Remote = {
+    name: 'supabase',
+    async load() { for (const t of TABLES) { const { data, error } = await sb.from(t).select('*'); if (error) throw error; S[t] = data; } },
+    async put(t, row) { const { data, error } = await sb.from(t).upsert(row).select().single(); if (error) { toast('save failed: ' + error.message); throw error; } const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(data) : (a[i] = data); return data; },
+    async del(t, id) { const { error } = await sb.from(t).delete().eq('id', id); if (error) throw error; S[t] = S[t].filter(r => r.id !== id); },
+    async bulk(t, rows) { if (!rows.length) return; const { data, error } = await sb.from(t).insert(rows).select(); if (error) throw error; S[t] = S[t].concat(data); }
+  };
+  const timers = {};
+  function saveSoon(t, row) { const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { await store.put(t, row); flash(); }, 500); }
+  function flash() { const el = $('#savedflag'); if (el) { el.textContent = 'saved'; setTimeout(() => el.textContent = '', 1200); } }
+  function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); }
+
+  async function seedIfEmpty() {
+    if (S.sessions.length) return;
+    if (store === Remote) { // first synced sign-in: move anything typed in local mode up to the cloud instead of seeding
+      const local = {}; TABLES.forEach(t => local[t] = JSON.parse(localStorage.getItem('epb:' + t) || '[]'));
+      if (local.sessions.length) { for (const t of TABLES) await store.bulk(t, local[t].map(r => { const x = Object.assign({}, r); delete x.owner_id; return x; })); TABLES.forEach(t => localStorage.removeItem('epb:' + t)); return; }
+    }
+    const seed = window.EPB_SEED(uuid);
+    for (const t of ['sessions', 'forms', 'commitments']) await store.bulk(t, seed[t]);
+  }
+
+  // ---------- helpers ----------
+  const sessionsSorted = () => S.sessions.slice().sort((a, b) => a.number - b.number);
+  const nextSession = () => sessionsSorted().find(s => s.status === 'booked' && new Date(s.starts_at) > new Date(now() - 3600e3));
+  const formFor = (sid, kind) => S.forms.find(f => f.session_id === sid && f.kind === kind);
+  async function ensureForm(sid, kind) {
+    let f = formFor(sid, kind); if (f) return f;
+    const s = S.sessions.find(x => x.id === sid);
+    f = { id: uuid(), session_id: sid, kind, data: {}, status: 'draft', due_at: kind === 'return_to_coach' ? new Date(new Date(s.starts_at) - 864e5).toISOString() : null };
+    return store.put('forms', f);
+  }
+  const pageRow = key => S.pages.find(p => p.key === key);
+  async function ensurePage(key) { return pageRow(key) || store.put('pages', { id: uuid(), key, data: {} }); }
+  const isDone = c => c.status === 'done';
+  function dueTag(iso, done) {
+    if (done) return '<span class="pill done">done</span>';
+    if (!iso) return '';
+    const h = (new Date(iso) - now()) / 36e5;
+    if (h < 0) return '<span class="pill late">overdue</span>';
+    if (h < 48) return '<span class="pill soon">due ' + esc(fmtD(iso)) + '</span>';
+    return '<span class="pill">due ' + esc(fmtD(iso)) + '</span>';
+  }
+  const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
+
+  // ---------- generic field renderer ----------
+  function fieldHTML(f, obj, path) {
+    const id = path + f.k, v = obj[f.k];
+    if (f.type === 'rows') {
+      const rows = Array.isArray(v) ? v.slice() : [];
+      while (rows.length < (f.min || 1)) rows.push({});
+      return `<label class="f">${esc(f.label)}</label><div class="rows" data-rows="${esc(f.k)}">` + rows.map((r, i) =>
+        `<div class="r">${f.cols.map(c => `<div><span class="muted">${esc(c.label)}</span>${inputHTML(c, r[c.k], `data-row="${esc(f.k)}" data-i="${i}" data-c="${esc(c.k)}"`)}</div>`).join('')}</div>`).join('') +
+        `<button class="btn ghost sm" data-addrow="${esc(f.k)}">+ add row</button></div>`;
+    }
+    if (f.check) return `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)"><div class="chk ${v ? 'on' : ''}" data-libchk="${esc(f.k)}">${v ? '✓' : ''}</div><div class="sp">${esc(f.label)}</div><input style="width:150px" type="date" data-k="${esc(f.k)}" value="${esc(v || '')}"></div>`;
+    return `<label class="f" for="${esc(id)}">${esc(f.label)}</label>${f.hint ? `<div class="muted">${esc(f.hint)}</div>` : ''}${inputHTML(f, v, `id="${esc(id)}" data-k="${esc(f.k)}"`)}`;
+  }
+  function inputHTML(f, v, attrs) {
+    if (f.type === 'area') return `<textarea ${attrs}>${esc(v || '')}</textarea>`;
+    if (f.type === 'select') return `<select ${attrs}>${f.options.map(o => `<option ${o === (v || '') ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    return `<input type="${f.type === 'date' ? 'date' : f.type === 'num' ? 'number' : 'text'}" ${attrs} value="${esc(v || '')}">`;
+  }
+  const allFields = def => def.fields || (def.groups || []).flatMap(g => g.fields);
+  function formBody(def) {
+    if (def.fields) return def.fields.map(f => fieldHTML(f, CUR.obj, 'f_')).join('');
+    return def.groups.map(g => `<h2>${esc(g.group)}</h2><div class="card">${g.fields.map(f => fieldHTML(f, CUR.obj, 'f_')).join('')}</div>`).join('');
+  }
+  let CUR = null; // {table,row,obj,def}
+  function bindEditor(rerender) {
+    const app = $('#app');
+    app.oninput = e => {
+      const t = e.target; if (!CUR) return;
+      if (t.dataset.row) { const k = t.dataset.row, i = +t.dataset.i; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); while (arr.length <= i) arr.push({}); arr[i][t.dataset.c] = t.value; }
+      else if (t.dataset.k) CUR.obj[t.dataset.k] = t.value;
+      else return;
+      saveSoon(CUR.table, CUR.row);
+    };
+    app.onchange = app.oninput;
+    app.onclick = e => {
+      const a = e.target.closest('[data-addrow]'); if (a && CUR) { const k = a.dataset.addrow; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); const f = allFields(CUR.def).find(x => x.k === k); while (arr.length < (f.min || 1)) arr.push({}); arr.push({}); saveSoon(CUR.table, CUR.row); rerender(); return; }
+      const lc = e.target.closest('[data-libchk]'); if (lc && CUR) { const k = lc.dataset.libchk; CUR.obj[k] = CUR.obj[k] ? '' : dayKey(now().toISOString()); saveSoon(CUR.table, CUR.row); rerender(); return; }
+      const r = e.target.closest('[data-rate]'); if (r && CUR) { const [k, n] = r.dataset.rate.split(':'); CUR.obj[k + '_rating'] = +n; saveSoon(CUR.table, CUR.row); rerender(); return; }
+      const act = e.target.closest('[data-act]'); if (act) ACTIONS[act.dataset.act](act.dataset, act);
+    };
+  }
+
+  // ---------- views ----------
+  const V = {};
+  V.today = () => {
+    const ns = nextSession();
+    const prior = ns ? sessionsSorted().filter(s => s.number < ns.number).pop() : null;
+    const cs = S.commitments.filter(c => !ns || !prior || c.session_id === prior.id);
+    const done = cs.filter(isDone).length;
+    const rtc = ns && formFor(ns.id, 'return_to_coach');
+    const days = ns ? Math.ceil((new Date(ns.starts_at) - now()) / 864e5) : 0;
+    const upcoming = S.commitments.filter(c => !isDone(c) && c.status !== 'dropped').sort((a, b) => (a.slot_start || a.due_at || '9').localeCompare(b.slot_start || b.due_at || '9'));
+    const byDay = {}; upcoming.forEach(c => { const k = c.slot_start ? dayKey(c.slot_start) : 'unscheduled'; (byDay[k] = byDay[k] || []).push(c); });
+    return `<h1>hey james.</h1>
+    ${ns ? `<div class="card hero"><div class="muted">NEXT SESSION ${ns.number} · ${esc(ns.coach)}</div><div class="big">${esc(both(ns.starts_at))}</div>
+      <div class="muted">${days > 0 ? days + ' day' + (days > 1 ? 's' : '') + ' to go' : 'today'} · ${esc(ns.notes || '')}</div>
+      <div style="margin:12px 0 6px" class="row"><span class="sp">commitments done</span><b>${done}/${cs.length}</b></div><div class="bar"><i style="width:${pct(done, cs.length)}%"></i></div>
+      <div class="row" style="margin-top:12px"><a class="btn" href="#form/${ns.id}/return_to_coach">return to coach form</a><a class="btn ghost" href="#session/${ns.id}">session</a></div></div>` : '<div class="card">no session booked. add one in sessions.</div>'}
+    ${rtc ? `<div class="card"><div class="row"><b class="sp">RETURN TO COACH (p48)</b>${rtc.status === 'sent_by_james' ? '<span class="pill done">sent</span>' : dueTag(rtc.due_at)}</div>
+      <div class="muted">due ${esc(both(rtc.due_at))}. fill it, make the PDF, you send it on WhatsApp.</div></div>` : ''}
+    <h2>this week</h2><div class="card">${Object.keys(byDay).sort().map(k => `<div class="muted" style="margin-top:8px;font-weight:700">${k === 'unscheduled' ? 'no slot yet' : esc(fmtD(byDay[k][0].slot_start))}</div>${byDay[k].map(itemHTML).join('')}`).join('') || '<p class="muted">all clear.</p>'}</div>
+    <div class="row"><a class="btn ghost" href="#progress">progress</a><a class="btn ghost" href="#settings">settings</a></div>`;
+  };
+  function itemHTML(c) {
+    return `<div class="item ${isDone(c) ? 'isdone' : ''}"><div class="chk ${isDone(c) ? 'on' : ''}" data-act="toggle" data-id="${c.id}">${isDone(c) ? '✓' : ''}</div>
+      <div class="sp"><div class="t">${esc(c.title)}</div><div class="muted">${esc(c.who)}${c.slot_start ? ' · ' + esc(fmtT(c.slot_start)) + (c.slot_end ? '-' + esc(fmtT(c.slot_end)) : '') + ' ' + (TZL[TZ.here] || '') : ''}</div></div>
+      <div>${dueTag(c.due_at, isDone(c))}<div style="text-align:right"><a class="tag" href="#commit/${c.id}">edit</a></div></div></div>`;
+  }
+  V.commitments = () => {
+    const groups = sessionsSorted().map(s => ({ s, cs: S.commitments.filter(c => c.session_id === s.id).sort((a, b) => a.sort - b.sort) }));
+    const loose = S.commitments.filter(c => !c.session_id);
+    return `<h1>commitments</h1><div class="row"><button class="btn" data-act="newcommit">+ add commitment</button></div>` +
+      groups.filter(g => g.cs.length).map(g => `<h2>from session ${g.s.number} · ${esc(fmtD(g.s.starts_at))} · ${g.cs.filter(isDone).length}/${g.cs.length} done</h2><div class="card">${g.cs.map(itemHTML).join('')}</div>`).join('') +
+      (loose.length ? `<h2>other</h2><div class="card">${loose.map(itemHTML).join('')}</div>` : '');
+  };
+  V.commit = id => {
+    const c = S.commitments.find(x => x.id === id); if (!c) return '<p>not found</p>';
+    CUR = null;
+    return `<h1>edit commitment</h1><div class="card" id="cedit" data-id="${c.id}">
+      <label class="f">What</label><input data-ck="title" value="${esc(c.title)}">
+      <label class="f">Who</label><select data-ck="who">${['James', 'Jayde', 'Virtual CFO', 'Sales assistant', 'Fama', 'Team'].concat(['James', 'Jayde', 'Virtual CFO', 'Sales assistant', 'Fama', 'Team'].includes(c.who) ? [] : [c.who]).map(o => `<option ${o === c.who ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+      <div class="grid2"><div><label class="f">Slot start</label><input type="datetime-local" data-ck="slot_start" value="${esc(toInput(c.slot_start))}"></div><div><label class="f">Slot end</label><input type="datetime-local" data-ck="slot_end" value="${esc(toInput(c.slot_end))}"></div></div>
+      <label class="f">Due</label><input type="datetime-local" data-ck="due_at" value="${esc(toInput(c.due_at))}">
+      <label class="f">Status</label><select data-ck="status">${['todo', 'scheduled', 'doing', 'done', 'dropped'].map(o => `<option ${o === c.status ? 'selected' : ''}>${o}</option>`).join('')}</select>
+      <label class="f">Session</label><select data-ck="session_id"><option value="">none</option>${sessionsSorted().map(s => `<option value="${s.id}" ${s.id === c.session_id ? 'selected' : ''}>session ${s.number}</option>`).join('')}</select>
+      <label class="f">Source (what was promised)</label><input data-ck="source" value="${esc(c.source || '')}">
+      <label class="f">Notes</label><textarea data-ck="notes">${esc(c.notes || '')}</textarea>
+      <div class="row" style="margin-top:12px"><a class="btn" href="#commitments">done</a><span id="savedflag" class="saved"></span><span class="sp"></span><button class="btn ghost sm" data-act="delcommit" data-id="${c.id}">delete</button></div></div>`;
+  };
+  V.sessions = () => `<h1>sessions</h1><div class="row"><button class="btn" data-act="newsession">+ book a session</button></div><div class="card list">` +
+    sessionsSorted().map(s => { const cs = S.commitments.filter(c => c.session_id === s.id); return `<a class="li" href="#session/${s.id}"><div><b>session ${s.number}</b> <span class="pill ${s.status === 'done' ? 'done' : ''}">${s.status}</span><div class="muted">${esc(both(s.starts_at))}</div></div><div class="tag">${cs.length ? cs.filter(isDone).length + '/' + cs.length + ' done' : ''} ›</div></a>`; }).join('') + '</div>';
+  V.session = id => {
+    const s = S.sessions.find(x => x.id === id); if (!s) return '<p>not found</p>';
+    CUR = null;
+    const f = k => { const r = formFor(s.id, k); const d = FORMS[k]; return `<a class="li" href="#form/${s.id}/${k}"><div><b>${esc(d.title)}</b> <span class="tag">${d.page}</span><div class="muted">${esc(d.when)}${r && r.due_at ? ' · due ' + esc(both(r.due_at)) : ''}</div></div><div>${r ? (r.status === 'sent_by_james' ? '<span class="pill done">sent</span>' : r.status === 'ready' ? '<span class="pill soon">ready</span>' : '<span class="pill">draft</span>') : '<span class="pill">new</span>'}</div></a>`; };
+    return `<h1>session ${s.number}</h1><div class="card hero"><div class="big">${esc(both(s.starts_at))}</div><div class="muted">${esc(s.coach)} · ${s.minutes} min · ${s.status}</div></div>
+      <h2>before</h2><div class="card list">${f('return_to_coach')}</div>
+      <h2>during / after</h2><div class="card list">${f('session_focus_plan')}${f('reflection')}</div>
+      <h2>packs (PDF, you send)</h2><div class="card row"><button class="btn" data-act="pack" data-sid="${s.id}" data-pack="pre">pre-session pack</button><button class="btn" data-act="pack" data-sid="${s.id}" data-pack="post">post-session pack</button></div>
+      <h2>details</h2><div class="card" id="sedit" data-id="${s.id}">
+      <div class="grid2"><div><label class="f">Starts</label><input type="datetime-local" data-sk="starts_at" value="${esc(toInput(s.starts_at))}"></div><div><label class="f">Status</label><select data-sk="status">${['booked', 'done', 'cancelled'].map(o => `<option ${o === s.status ? 'selected' : ''}>${o}</option>`).join('')}</select></div></div>
+      <label class="f">Notes</label><textarea data-sk="notes">${esc(s.notes || '')}</textarea>
+      ${Object.entries(s.links || {}).map(([k, u]) => `<div class="muted">${esc(k)}: <a href="${esc(u)}" target="_blank" rel="noopener">open</a></div>`).join('')}<span id="savedflag" class="saved"></span></div>`;
+  };
+  V.form = (sid, kind) => {
+    const s = S.sessions.find(x => x.id === sid); const r = formFor(sid, kind); const def = FORMS[kind];
+    if (!s || !r) return '<p>loading…</p>';
+    CUR = { table: 'forms', row: r, obj: r.data, def };
+    return `<h1>${esc(def.title)}</h1><div class="muted pad" style="padding-top:0">${def.page} · session ${s.number} · ${esc(both(s.starts_at))}${r.due_at ? '<br>due ' + esc(both(r.due_at)) : ''}</div>
+      <div class="card"><div class="muted">NAME</div><b>${esc(CFG.ownerName)}</b>${def.fields ? formBody(def) : ''}</div>${def.groups ? formBody(def) : ''}
+      ${kind === 'session_focus_plan' ? '<div class="card"><button class="btn ghost" data-act="actions2commit" data-sid="' + sid + '">turn these actions into commitments</button></div>' : ''}
+      <div class="card row"><button class="btn" data-act="pdf" data-fid="${r.id}">make PDF</button>
+      <select data-act-status data-fid="${r.id}" style="width:auto">${[['draft', 'draft'], ['ready', 'ready'], ['sent_by_james', 'i sent it']].map(([v, l]) => `<option value="${v}" ${v === r.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span id="savedflag" class="saved"></span></div><p class="muted pad">the app never sends. you send the PDF to MarieCris (WhatsApp or email).</p>`;
+  };
+  V.book = () => `<h1>handbook</h1><div class="card list">` +
+    ['library', 'life_board', 'life_dna', 'pillars', 'bank_zone', 'branding'].map(k => `<a class="li" href="#page/${k}"><div><b>${esc(PAGES[k].title)}</b><div class="muted">${PAGES[k].page} · ${esc(PAGES[k].sub)}</div></div><span>›</span></a>`).join('') +
+    Object.keys(ENTRIES).map(k => `<a class="li" href="#entries/${k}"><div><b>${esc(ENTRIES[k].title)}</b><div class="muted">${ENTRIES[k].page} · ${esc(ENTRIES[k].sub)}</div></div><span>›</span></a>`).join('') +
+    `<a class="li" href="#roles"><div><b>ROLE SHEETS</b><div class="muted">role definition standard</div></div><span>›</span></a></div>`;
+  V.page = key => {
+    const r = pageRow(key), def = PAGES[key]; if (!r) return '<p>loading…</p>';
+    CUR = { table: 'pages', row: r, obj: r.data, def };
+    const body = def.special === 'pillars' ? pillarsHTML(r.data) : (def.fields ? `<div class="card">${formBody(def)}</div>` : formBody(def));
+    return `<h1>${esc(def.title)}</h1><div class="muted pad" style="padding-top:0">${def.page} · ${esc(def.sub)}</div>${body}
+      <div class="card row"><button class="btn" data-act="pdfpage" data-key="${key}">make PDF</button>${def.special === 'pillars' ? '<button class="btn ghost" data-act="snapshot">save today\'s ratings</button>' : ''}<span id="savedflag" class="saved"></span></div>`;
+  };
+  function pillarsHTML(d) {
+    return `<div class="card muted">step 1: one sentence, "if my pillar of X was 10/10 it would look like…". step 2: rate on trajectory, not realisation. step 3: one thing to introduce: daily, weekly, monthly.</div>` +
+      PILLARS.map(([k, n]) => `<div class="card pillar"><b>${esc(n.toUpperCase())}</b>
+      <label class="f">10/10 looks like</label><textarea data-k="${k}_sentence">${esc(d[k + '_sentence'] || '')}</textarea>
+      <label class="f">Rating (trajectory)</label><div class="rating">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => `<b class="${d[k + '_rating'] === i ? 'on' : ''}" data-rate="${k}:${i}">${i}</b>`).join('')}</div>
+      <label class="f">Daily</label><input data-k="${k}_daily" value="${esc(d[k + '_daily'] || '')}">
+      <label class="f">Weekly</label><input data-k="${k}_weekly" value="${esc(d[k + '_weekly'] || '')}">
+      <label class="f">Monthly</label><input data-k="${k}_monthly" value="${esc(d[k + '_monthly'] || '')}"></div>`).join('');
+  }
+  V.entries = kind => {
+    const def = ENTRIES[kind]; CUR = null;
+    const list = S.entries.filter(e => e.kind === kind).sort((a, b) => (b.data.date || '').localeCompare(a.data.date || ''));
+    return `<h1>${esc(def.title.toLowerCase())}</h1><div class="muted pad" style="padding-top:0">${def.page} · ${esc(def.sub)}</div><div class="row"><button class="btn" data-act="newentry" data-kind="${kind}">+ new</button></div>
+      <div class="card list">${list.map(e => `<a class="li" href="#entry/${e.id}"><div><b>${esc(e.data.event || e.data.mentor || 'untitled')}</b><div class="muted">${esc(e.data.date || '')}</div></div><span>›</span></a>`).join('') || '<p class="muted">none yet.</p>'}</div>`;
+  };
+  V.entry = id => {
+    const r = S.entries.find(e => e.id === id); if (!r) return '<p>not found</p>'; const def = ENTRIES[r.kind];
+    CUR = { table: 'entries', row: r, obj: r.data, def };
+    return `<h1>${esc(def.title)}</h1><div class="card">${formBody(def)}</div><div class="card row"><button class="btn" data-act="pdfentry" data-id="${id}">make PDF</button><a class="btn ghost" href="#entries/${r.kind}">back</a><span id="savedflag" class="saved"></span></div>`;
+  };
+  V.roles = () => {
+    CUR = null;
+    const list = S.role_sheets.slice().sort((a, b) => a.person.localeCompare(b.person));
+    const complete = list.filter(r => r.description && (r.critical_factors || []).some(x => x.factor) && (r.critical_numbers || []).some(x => x.number) && (r.lag_kpis || []).some(x => x.kpi)).length;
+    return `<h1>role sheets</h1><div class="muted pad" style="padding-top:0">role description · critical factors · critical numbers · lag KPIs · what have you achieved in the last week?</div>
+      <div class="card"><div class="row"><span class="sp">complete</span><b>${complete}/${list.length}</b></div><div class="bar"><i style="width:${pct(complete, list.length)}%"></i></div></div>
+      <div class="row"><button class="btn" data-act="newrole">+ team member</button><button class="btn ghost" data-act="rolescsv">CSV for MarieCris</button><button class="btn ghost" data-act="rolespdf">PDF (all)</button></div>
+      <div class="card list">${list.map(r => `<a class="li" href="#role/${r.id}"><div><b>${esc(r.person)}</b><div class="muted">${esc(r.role || 'role tbc')}</div></div><span>›</span></a>`).join('') || '<p class="muted">add each team member. Jayde can pre-fill from the JDs.</p>'}</div>`;
+  };
+  V.role = id => {
+    const r = S.role_sheets.find(x => x.id === id); if (!r) return '<p>not found</p>';
+    CUR = { table: 'role_sheets', row: r, obj: r, def: ROLE };
+    return `<h1>${esc(r.person)}</h1><div class="card">${formBody(ROLE)}</div><div class="card row"><a class="btn" href="#roles">done</a><span id="savedflag" class="saved"></span><span class="sp"></span><button class="btn ghost sm" data-act="delrole" data-id="${id}">delete</button></div>`;
+  };
+  V.progress = () => {
+    CUR = null;
+    const rows = sessionsSorted().map(s => { const cs = S.commitments.filter(c => c.session_id === s.id); const rtc = formFor(s.id, 'return_to_coach'); const onTime = rtc && rtc.status === 'sent_by_james' && rtc.data._sent_at && rtc.due_at && rtc.data._sent_at <= rtc.due_at;
+      return `<tr><td>${s.number}</td><td>${esc(fmtD(s.starts_at))}</td><td>${cs.filter(isDone).length}/${cs.length}</td><td>${cs.filter(c => c.status === 'dropped').length}</td><td>${rtc ? (onTime ? '✓ on time' : rtc.status === 'sent_by_james' ? 'sent' : '—') : ''}</td></tr>`; }).join('');
+    const snaps = S.pillar_snapshots.slice().sort((a, b) => a.taken_at.localeCompare(b.taken_at));
+    const lib = (pageRow('library') || { data: {} }).data; const libN = PAGES.library.fields.filter(f => lib[f.k]).length;
+    return `<h1>progress</h1><h2>sessions</h2><div class="card"><table class="mini"><tr><th>#</th><th>date</th><th>done</th><th>dropped</th><th>p48 form</th></tr>${rows}</table></div>
+      <h2>pillars over time</h2><div class="card">${snaps.length ? `<table class="mini"><tr><th>pillar</th>${snaps.map(s => `<th>${esc(fmtD(s.taken_at))}</th>`).join('')}</tr>${PILLARS.map(([k, n]) => `<tr><td>${esc(n)}</td>${snaps.map(s => `<td>${s.ratings[k] || '—'}</td>`).join('')}</tr>`).join('')}</table>` : '<p class="muted">rate your pillars, then tap "save today\'s ratings".</p>'}</div>
+      <h2>library</h2><div class="card"><div class="row"><span class="sp">videos completed</span><b>${libN}/${PAGES.library.fields.length}</b></div><div class="bar"><i style="width:${pct(libN, PAGES.library.fields.length)}%"></i></div></div>`;
+  };
+  V.settings = () => `<h1>settings</h1><div class="card"><label class="f">Where I am (time zone)</label><select id="tzsel">${Object.keys(TZL).map(z => `<option ${z === TZ.here ? 'selected' : ''}>${z}</option>`).join('')}</select>
+    <p class="muted">coach times always show in Melbourne (AEDT) too.</p>
+    <p class="muted">storage: ${store.name === 'local' ? 'this device only (local mode)' : 'Supabase, signed in as ' + esc(CFG.ownerEmail)}</p>
+    ${store.name === 'local' ? '<button class="btn ghost" data-act="exportjson">export backup (json)</button>' : '<button class="btn ghost" data-act="signout">sign out</button>'}</div>`;
+
+  // ---------- actions ----------
+  const ACTIONS = {
+    async toggle(d) { const c = S.commitments.find(x => x.id === d.id); c.status = isDone(c) ? 'scheduled' : 'done'; c.done_at = isDone(c) ? now().toISOString() : null; await store.put('commitments', c); route(); },
+    async newcommit() { const ns = nextSession(); const prior = ns ? sessionsSorted().filter(s => s.number < ns.number).pop() : null; const c = { id: uuid(), session_id: (prior || ns || {}).id || null, title: 'new commitment', who: 'James', status: 'todo', sort: S.commitments.length, source: '', notes: '' }; await store.put('commitments', c); location.hash = '#commit/' + c.id; },
+    async delcommit(d) { if (!confirm('delete this commitment?')) return; await store.del('commitments', d.id); location.hash = '#commitments'; },
+    async newsession() { const last = sessionsSorted().pop(); const start = last ? new Date(new Date(last.starts_at).getTime() + 14 * 864e5) : now(); const s = { id: uuid(), number: (last ? last.number : 0) + 1, starts_at: start.toISOString(), minutes: 30, status: 'booked', coach: 'MarieCris Beygel', notes: '', links: {} }; await store.put('sessions', s); await ensureForm(s.id, 'return_to_coach'); location.hash = '#session/' + s.id; },
+    async newentry(d) { const e = { id: uuid(), kind: d.kind, data: { date: dayKey(now().toISOString()) } }; await store.put('entries', e); location.hash = '#entry/' + e.id; },
+    async newrole() { const n = prompt('team member name?'); if (!n) return; const r = { id: uuid(), person: n, role: '', reports_to: '', description: '', critical_factors: [], critical_numbers: [], lag_kpis: [], last_week: '' }; await store.put('role_sheets', r); location.hash = '#role/' + r.id; },
+    async delrole(d) { if (!confirm('delete this role sheet?')) return; await store.del('role_sheets', d.id); location.hash = '#roles'; },
+    async snapshot() { const d = pageRow('pillars').data; const ratings = {}; PILLARS.forEach(([k]) => { if (d[k + '_rating']) ratings[k] = d[k + '_rating']; }); await store.put('pillar_snapshots', { id: uuid(), taken_at: now().toISOString(), ratings }); toast('ratings saved to progress'); },
+    async actions2commit(d) { const r = formFor(d.sid, 'session_focus_plan'); let n = 0; for (const g of [1, 2, 3]) for (const a of (r.data['g' + g + '_actions'] || [])) { if (!a.action || a._c) continue; a._c = 1; n++; await store.put('commitments', { id: uuid(), session_id: d.sid, title: a.action, who: 'James', status: 'todo', due_at: a.fortnight ? new Date(a.fortnight + 'T17:00:00').toISOString() : null, source: 'p46 goal ' + g + ': ' + (r.data['g' + g + '_goal'] || ''), notes: '', sort: S.commitments.length }); } await store.put('forms', r); toast(n + ' commitment' + (n === 1 ? '' : 's') + ' added'); },
+    pdf(d) { const r = S.forms.find(f => f.id === d.fid); makePDF([formPage(r)], fileName(FORMS[r.kind].short, S.sessions.find(s => s.id === r.session_id))); },
+    pack(d) { const s = S.sessions.find(x => x.id === d.sid); (async () => {
+      if (d.pack === 'pre') { const r = await ensureForm(s.id, 'return_to_coach'); makePDF([formPage(r), commitPage(s)], fileName('Pre-session pack', s)); }
+      else { const a = await ensureForm(s.id, 'session_focus_plan'), b = await ensureForm(s.id, 'reflection'); makePDF([formPage(a), formPage(b)], fileName('Post-session pack', s)); } })(); },
+    pdfpage(d) { const r = pageRow(d.key); makePDF([pagePage(d.key, r.data)], fileName(PAGES[d.key].title)); },
+    pdfentry(d) { const r = S.entries.find(e => e.id === d.id); makePDF([genericPage(ENTRIES[r.kind], r.data)], fileName(ENTRIES[r.kind].title + ' ' + (r.data.date || ''))); },
+    rolespdf() { makePDF(S.role_sheets.map(r => genericPage(Object.assign({}, ROLE, { title: 'ROLE SHEET · ' + r.person }), r)), fileName('Role sheets')); },
+    rolescsv() { const cols = ['person', 'role', 'reports_to', 'description', 'critical_factors', 'critical_numbers', 'lag_kpis', 'week_of', 'last_week']; const flat = v => Array.isArray(v) ? v.filter(x => Object.values(x).some(Boolean)).map(x => Object.values(x).filter(Boolean).join(' | ')).join('; ') : (v || ''); const q = v => '"' + String(v).replace(/"/g, '""') + '"'; const csv = [cols.join(',')].concat(S.role_sheets.map(r => cols.map(c => q(flat(r[c]))).join(','))).join('\n'); offerFile(new Blob([csv], { type: 'text/csv' }), 'James-Russell_Role-sheets.csv'); },
+    exportjson() { offerFile(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }), 'empire-playbook-backup.json'); },
+    async signout() { await sb.auth.signOut(); location.reload(); }
+  };
+  document.addEventListener('change', async e => {
+    const t = e.target;
+    if (t.matches('[data-act-status]')) { const r = S.forms.find(f => f.id === t.dataset.fid); r.status = t.value; if (t.value === 'sent_by_james') r.data._sent_at = now().toISOString(); await store.put('forms', r); flash(); }
+    if (t.id === 'tzsel') { localStorage.setItem('epb:tz', t.value); TZ.here = t.value; toast('time zone set'); }
+  });
+  document.addEventListener('input', e => {
+    const t = e.target;
+    const ce = t.closest('#cedit'); if (ce && t.dataset.ck) { const c = S.commitments.find(x => x.id === ce.dataset.id); const k = t.dataset.ck; c[k] = t.type === 'datetime-local' ? fromInput(t.value) : (k === 'session_id' && !t.value ? null : t.value); if (k === 'status') c.done_at = t.value === 'done' ? now().toISOString() : null; saveSoon('commitments', c); }
+    const se = t.closest('#sedit'); if (se && t.dataset.sk) { const s = S.sessions.find(x => x.id === se.dataset.id); s[t.dataset.sk] = t.type === 'datetime-local' ? fromInput(t.value) : t.value; saveSoon('sessions', s); }
+  });
+
+  // ---------- PDF (handbook page look) ----------
+  const fileName = (what, s) => ['James-Russell', what.replace(/[^A-Za-z0-9]+/g, '-'), s ? 'Session-' + String(s.number).padStart(2, '0') + '_' + dayKey(s.starts_at) : dayKey(now().toISOString())].join('_').replace(/-+_/g, '_') + '.pdf';
+  const hbTop = page => `<div class="hb-top"><span>EMPIRE CIRCLE · STUDENT HANDBOOK</span><span>${esc(page)}</span></div>`;
+  const hbFoot = () => `<div class="foot"><span>${esc(CFG.ownerName)}</span><span>prepared ${esc(fmt(now().toISOString(), TZ.here))} ${TZL[TZ.here] || ''}</span></div>`;
+  const box = (k, v) => `<div class="box"><div class="k">${esc(k)}</div><div class="v">${esc(v || '')}</div></div>`;
+  function rowsTable(f, v) { const rows = (Array.isArray(v) ? v : []).filter(r => r && f.cols.some(c => r[c.k])); while (rows.length < (f.min || 1)) rows.push({}); return `<div class="k" style="margin-top:8px">${esc(f.label)}</div><table><tr>${f.cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>${rows.map(r => `<tr>${f.cols.map(c => `<td>${esc(r[c.k] || '')}&nbsp;</td>`).join('')}</tr>`).join('')}</table>`; }
+  const fieldOut = (f, o) => f.type === 'rows' ? rowsTable(f, o[f.k]) : f.check ? `<tr><td>${esc(f.label)}</td><td>${esc(o[f.k] || '__/__/__')}</td></tr>` : box(f.label, o[f.k]);
+  function formPage(r) {
+    const def = FORMS[r.kind], s = S.sessions.find(x => x.id === r.session_id), d = r.data;
+    const meta = `<div class="meta"><div><div class="k">Name</div><div class="v">${esc(CFG.ownerName)}</div></div>
+      ${r.kind === 'return_to_coach' ? `<div><div class="k">Today's date</div><div class="v">${esc(d.todays_date || dayKey(now().toISOString()))}</div></div>` : `<div><div class="k">Coach</div><div class="v">${esc(s.coach)}</div></div>`}
+      <div><div class="k">Session date</div><div class="v">${esc(fmt(s.starts_at, TZ.coach))} AEDT<br><span style="font-size:11px;color:#666">${esc(fmtT(s.starts_at, TZ.here))} ${TZL[TZ.here] || ''}</span></div></div></div>`;
+    let body;
+    if (def.groups) body = def.groups.map(g => `<div class="goal"><div class="gh">${esc(g.group)}${d[g.fields[2].k] ? ' · PRIORITY ' + esc(d[g.fields[2].k]) : ''}</div>${box('Key goal', d[g.fields[0].k])}${box('Outcome', d[g.fields[1].k])}${rowsTable(g.fields[3], d[g.fields[3].k])}</div>`).join('');
+    else body = def.fields.filter(f => f.k !== 'todays_date').map(f => fieldOut(f, d)).join('');
+    return `<div class="hb">${hbTop(def.page)}<h1>${esc(def.title)}</h1><div class="hb-sub">session ${s.number} · ${esc(def.when)}</div>${meta}${body}${hbFoot()}</div>`;
+  }
+  function commitPage(s) {
+    const prior = sessionsSorted().filter(x => x.number < s.number).pop();
+    const cs = S.commitments.filter(c => c.session_id === (prior || s).id).sort((a, b) => a.sort - b.sort);
+    return `<div class="hb">${hbTop('commitments')}<h1>COMMITMENTS SINCE LAST SESSION</h1><div class="hb-sub">${cs.filter(isDone).length}/${cs.length} done · from session ${(prior || s).number}</div>
+      <table><tr><th>Commitment</th><th>Who</th><th>Slot</th><th>Due</th><th>Status</th></tr>${cs.map(c => `<tr><td>${esc(c.title)}</td><td>${esc(c.who)}</td><td>${esc(c.slot_start ? fmt(c.slot_start, TZ.here) : '')}</td><td>${esc(c.due_at ? fmtD(c.due_at) : '')}</td><td><b>${esc(c.status)}</b></td></tr>`).join('')}</table>${hbFoot()}</div>`;
+  }
+  function genericPage(def, o) {
+    const body = def.fields ? (def.fields.some(f => f.check) ? `<table>${def.fields.map(f => fieldOut(f, o)).join('')}</table>` : def.fields.map(f => fieldOut(f, o)).join('')) : def.groups.map(g => `<div class="goal"><div class="gh">${esc(g.group)}</div>${g.fields.map(f => fieldOut(f, o)).join('')}</div>`).join('');
+    return `<div class="hb">${hbTop(def.page)}<h1>${esc(def.title)}</h1>${def.sub ? `<div class="hb-sub">${esc(def.sub)}</div>` : ''}<div class="meta"><div><div class="k">Name</div><div class="v">${esc(CFG.ownerName)}</div></div></div>${body}${hbFoot()}</div>`;
+  }
+  function pagePage(key, d) {
+    if (key !== 'pillars') return genericPage(PAGES[key], d);
+    const half = (list, p) => `<div class="hb">${hbTop(p)}<h1>LIFE PILLARS</h1><div class="hb-sub">one thing I can introduce to improve</div>
+      ${list.map(([k, n]) => `<div class="goal"><div class="gh">${esc(n.toUpperCase())} · ${d[k + '_rating'] ? d[k + '_rating'] + '/10' : '__/10'}</div>${box('If my pillar of ' + n + ' was 10/10 it would look like', d[k + '_sentence'])}
+      <table><tr><th>Daily</th><th>Weekly</th><th>Monthly</th></tr><tr><td>${esc(d[k + '_daily'] || '')}&nbsp;</td><td>${esc(d[k + '_weekly'] || '')}&nbsp;</td><td>${esc(d[k + '_monthly'] || '')}&nbsp;</td></tr></table></div>`).join('')}${hbFoot()}</div>`;
+    return half(PILLARS.slice(0, 4), 'p16') + half(PILLARS.slice(4), 'p17');
+  }
+  async function makePDF(pages, name) {
+    const root = document.createElement('div'); root.innerHTML = pages.join('');
+    toast('making PDF…');
+    const blob = await html2pdf().set({ margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, windowWidth: 794, scrollX: 0, scrollY: 0 }, jsPDF: { unit: 'px', format: [794, 1123], hotfixes: ['px_scaling'] }, pagebreak: { mode: ['css'], after: '.hb' } }).from(root).outputPdf('blob');
+    window.EPB_LAST_PDF = { name, size: blob.size };
+    offerFile(blob, name);
+  }
+  function offerFile(blob, name) {
+    const url = URL.createObjectURL(blob); const file = new File([blob], name, { type: blob.type });
+    const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+    const m = $('#modal'); m.hidden = false;
+    m.innerHTML = `<div class="sheet"><b>${esc(name)}</b><p class="muted">ready. nothing has been sent. you choose where it goes.</p>
+      <div class="row"><a class="btn" id="dl" href="${url}" download="${esc(name)}">download</a>${canShare ? '<button class="btn ghost" id="sh">share… (WhatsApp)</button>' : ''}<span class="sp"></span><button class="btn ghost" id="cl">close</button></div></div>`;
+    $('#cl').onclick = () => { m.hidden = true; m.innerHTML = ''; };
+    if (canShare) $('#sh').onclick = () => navigator.share({ files: [file], title: name }).catch(() => {});
+  }
+
+  // ---------- router ----------
+  async function route() {
+    const [r, a, b] = (location.hash.slice(1) || 'today').split('/');
+    if (r === 'form') await ensureForm(a, b);
+    if (r === 'page') await ensurePage(a);
+    document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'sessions', page: 'book', entries: 'book', entry: 'book', role: 'roles' }[r] || r)));
+    const render = () => { CUR = null; $('#app').innerHTML = (V[r] || V.today)(a, b); };
+    render(); bindEditor(render); window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+
+  // ---------- boot ----------
+  async function boot() {
+    if (CFG.supabaseUrl && CFG.supabaseKey) {
+      sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce' } });
+      const { data: { session } } = await sb.auth.getSession();
+      if (!session) return loginView();
+      if ((session.user.email || '').toLowerCase() !== CFG.ownerEmail.toLowerCase()) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
+      store = Remote; $('#mode').textContent = 'synced';
+    } else { store = Local; $('#mode').textContent = 'local mode · this device only'; }
+    await store.load(); await seedIfEmpty(); route();
+  }
+  function loginView(msg) {
+    $('#nav').style.display = 'none';
+    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><p>we'll email a sign-in link to <b>${esc(CFG.ownerEmail)}</b>. tap it on this device.</p>${msg ? `<p class="muted">${esc(msg)}</p>` : ''}
+      <button class="btn" id="go">email me a sign-in link</button><p class="muted" id="st"></p></div>`;
+    $('#go').onclick = async () => { const { error } = await sb.auth.signInWithOtp({ email: CFG.ownerEmail, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } }); $('#st').textContent = error ? error.message : 'check your inbox.'; };
+  }
+  boot().catch(e => { console.error(e); $('#app').innerHTML = '<div class="card">something broke: ' + esc(e.message) + '</div>'; });
+  window.EPB = { S, ACTIONS };
+})();
