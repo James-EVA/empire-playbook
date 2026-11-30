@@ -345,21 +345,68 @@
   window.addEventListener('hashchange', route);
 
   // ---------- boot ----------
+  // auth notes (fix 30 Nov): flowType 'implicit' so the emailed link carries the session itself (works in any browser,
+  // no PKCE code_verifier needed). the 6-digit code is the main path: it works even if the link opens in another app.
+  const urlAuth = () => {
+    const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
+    return { tokens: h.has('access_token'), code: q.has('code'), error: h.get('error_description') || q.get('error_description') || h.get('error') || q.get('error') };
+  };
+  const cleanUrl = () => history.replaceState(null, '', location.pathname + '#today');
   async function boot() {
     if (CFG.supabaseUrl && CFG.supabaseKey) {
-      sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, detectSessionInUrl: true, flowType: 'pkce' } });
-      const { data: { session } } = await sb.auth.getSession();
-      if (!session) return loginView();
-      if ((session.user.email || '').toLowerCase() !== CFG.ownerEmail.toLowerCase()) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
-      store = Remote; $('#mode').textContent = 'synced';
-    } else { store = Local; $('#mode').textContent = 'local mode · this device only'; }
+      const ua = urlAuth();
+      sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' } });
+      const { data: { session }, error } = await sb.auth.getSession();
+      if (ua.tokens || ua.code || ua.error) cleanUrl();
+      if (!session) {
+        let msg = '';
+        if (ua.error) msg = 'that link didn\'t work (' + ua.error.replace(/\+/g, ' ') + '). use the code from the email, or get a new one.';
+        else if (ua.code) msg = 'that link was from the old sign-in and can\'t finish here. get a new code below.';
+        else if (error) msg = error.message;
+        return loginView(msg);
+      }
+      return afterSignIn(session);
+    }
+    store = Local; $('#mode').textContent = 'local mode · this device only';
     await store.load(); await seedIfEmpty(); route();
   }
+  async function afterSignIn(session) {
+    if ((session.user.email || '').toLowerCase() !== CFG.ownerEmail.toLowerCase()) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
+    store = Remote; $('#mode').textContent = 'synced'; $('#nav').style.display = '';
+    await store.load(); await seedIfEmpty(); route();
+  }
+  let cooldownUntil = 0;
   function loginView(msg) {
     $('#nav').style.display = 'none';
-    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><p>we'll email a sign-in link to <b>${esc(CFG.ownerEmail)}</b>. tap it on this device.</p>${msg ? `<p class="muted">${esc(msg)}</p>` : ''}
-      <button class="btn" id="go">email me a sign-in link</button><p class="muted" id="st"></p></div>`;
-    $('#go').onclick = async () => { const { error } = await sb.auth.signInWithOtp({ email: CFG.ownerEmail, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } }); $('#st').textContent = error ? error.message : 'check your inbox.'; };
+    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><p>we'll email <b>${esc(CFG.ownerEmail)}</b> a 6-digit code (and a link).</p>
+      ${msg ? `<p class="muted" id="lmsg">${esc(msg)}</p>` : ''}
+      <button class="btn" id="go">email me a code</button><p class="muted" id="st"></p>
+      <label class="f" for="otp">code from the email</label>
+      <input id="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="10" placeholder="123456">
+      <div class="row" style="margin-top:10px"><button class="btn" id="vf">sign in</button></div>
+      <p class="muted">the code works in any browser. tapping the link also works if it opens in this browser.</p></div>`;
+    const go = $('#go'), st = $('#st');
+    const tick = () => { const s = Math.ceil((cooldownUntil - Date.now()) / 1000); if (s > 0) { go.disabled = true; go.textContent = 'sent. new code in ' + s + 's'; setTimeout(tick, 1000); } else { go.disabled = false; go.textContent = 'email me a code'; } };
+    tick();
+    go.onclick = async () => {
+      if (go.disabled) return; go.disabled = true; st.textContent = 'sending…';
+      const { error } = await sb.auth.signInWithOtp({ email: CFG.ownerEmail, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+      const wait = error && /after (\d+) seconds/.exec(error.message || '');
+      cooldownUntil = Date.now() + (wait ? +wait[1] : 60) * 1000;
+      st.textContent = error ? (wait ? 'a code was sent recently. check your inbox, or wait ' + wait[1] + 's.' : error.message) : 'sent. check your inbox for the code.';
+      tick(); $('#otp').focus();
+    };
+    const verify = async () => {
+      const token = ($('#otp').value || '').replace(/\D/g, '');
+      if (token.length < 6) { st.textContent = 'enter the code from the email.'; return; }
+      $('#vf').disabled = true; st.textContent = 'checking…';
+      const { data, error } = await sb.auth.verifyOtp({ email: CFG.ownerEmail, token, type: 'email' });
+      $('#vf').disabled = false;
+      if (error || !data.session) { st.textContent = error ? error.message : 'that code didn\'t work. get a new one.'; return; }
+      cleanUrl(); afterSignIn(data.session);
+    };
+    $('#vf').onclick = verify;
+    $('#otp').addEventListener('keydown', e => { if (e.key === 'Enter') verify(); });
   }
   boot().catch(e => { console.error(e); $('#app').innerHTML = '<div class="card">something broke: ' + esc(e.message) + '</div>'; });
   window.EPB = { S, ACTIONS };
