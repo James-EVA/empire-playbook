@@ -1,5 +1,5 @@
 -- empire playbook: schema + RLS. run once in the NEW project (SQL editor or MCP execute_sql).
--- access model: only the signed-in owner can read/write their own rows, and only if the auth email is james@processperfect.com.au.
+-- access model: only the signed-in owner (james@processperfect.com.au) can read/write their rows. read-only viewers: see viewers.sql (select-only policy epb_viewer_read).
 create extension if not exists pgcrypto;
 
 create or replace function public.epb_is_owner(row_owner uuid)
