@@ -24,6 +24,79 @@
   const fromInput = v => v ? new Date(v).toISOString() : null;
   const now = () => new Date(window.EPB_NOW || Date.now());
 
+  // ---------- row identity ----------
+  // pages (and per-session forms) are read once at boot. a row added after that is missing from memory.
+  // opening must use the stored row, and a blank insert must never update it: unique (owner_id, key) is pages_owner_id_key_key.
+  function isDup(e) {
+    if (!e) return false;
+    if (e.code === '23505') return true;
+    return /duplicate key/i.test(String(e.message || e.details || ''));
+  }
+  function isEmptyPayload(data) {
+    return !data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length === 0;
+  }
+  function sameRow(t, a, b) {
+    if (a.id && a.id === b.id) return true;
+    if (t === 'pages') return a.key === b.key;
+    if (t === 'forms') return a.session_id === b.session_id && a.kind === b.kind;
+    return false;
+  }
+  function remember(t, row) {
+    S[t] = S[t].filter(r => !sameRow(t, r, row));
+    S[t].push(row);
+    return row;
+  }
+  async function readMatch(t, row) {
+    let q = sb.from(t).select('*');
+    if (t === 'pages') { if (!row.key) return null; q = q.eq('key', row.key); }
+    else if (t === 'forms') { if (!row.session_id || !row.kind) return null; q = q.eq('session_id', row.session_id).eq('kind', row.kind); }
+    else return null;
+    const { data, error } = await q.limit(1);
+    if (error) throw error;
+    return (data && data[0]) || null;
+  }
+  async function lookup(t, row) {
+    if (!sb) return { ok: false, found: null };
+    try { return { ok: true, found: await readMatch(t, row) }; }
+    catch (e) { console.error(e); return { ok: false, found: null }; }
+  }
+  async function insertFresh(t, row) {
+    if (!(sb && store === Remote)) {
+      try { return await store.put(t, row); }
+      catch (e) { console.error(e); toast('save failed: ' + (e.message || e)); return remember(t, row); }
+    }
+    const { data, error } = await sb.from(t).insert(row).select().single();
+    if (!error) return remember(t, data || row);
+    console.error(error);
+    toast('save failed: ' + (error.message || 'save failed'));
+    if (isDup(error)) {
+      try { const found = await readMatch(t, row); if (found) return remember(t, found); }
+      catch (e) { console.error(e); }
+    }
+    return remember(t, row);
+  }
+  // prefer the database row. a blank or different-id copy in memory must not become the one we save.
+  async function ensureRow(t, match, blank) {
+    const cached = () => S[t].find(match);
+    if (sb) {
+      const looked = await lookup(t, blank);
+      if (looked.ok && looked.found) {
+        const have = cached();
+        // database row is the one that exists. keep unsaved local answers only when nothing is stored yet.
+        if (have && hasText(have.data) && !hasText(looked.found.data)) { looked.found.data = have.data; return remember(t, looked.found); }
+        return remember(t, looked.found);
+      }
+      const have = cached();
+      if (have && !looked.ok) return have;
+      // the read succeeded and nothing is stored. a memory row with answers is a save that never landed.
+      if (have && hasText(have.data)) return insertFresh(t, have);
+    } else {
+      const have = cached();
+      if (have) return have;
+    }
+    return insertFresh(t, blank);
+  }
+
   // ---------- stores ----------
   const Local = {
     name: 'local',
@@ -35,7 +108,16 @@
   const Remote = {
     name: 'supabase',
     async load() { for (const t of TABLES) { const { data, error } = await sb.from(t).select('*'); if (error) throw error; S[t] = data; } },
-    async put(t, row) { const { data, error } = await sb.from(t).upsert(row).select().single(); if (error) { toast('save failed: ' + error.message); throw error; } const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(data) : (a[i] = data); return data; },
+    async put(t, row) {
+      // a blank payload is how a stale cache used to clobber life_dna. keep the stored answers.
+      if ((t === 'pages' || t === 'forms') && row && isEmptyPayload(row.data)) {
+        try { const found = await readMatch(t, row); if (found && !isEmptyPayload(found.data)) return remember(t, found); }
+        catch (e) { console.error(e); }
+      }
+      const { data, error } = await sb.from(t).upsert(row).select().single();
+      if (error) { toast('save failed: ' + error.message); throw error; }
+      const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(data) : (a[i] = data); return data;
+    },
     async del(t, id) { const { error } = await sb.from(t).delete().eq('id', id); if (error) throw error; S[t] = S[t].filter(r => r.id !== id); },
     async bulk(t, rows) { if (!rows.length) return; const { data, error } = await sb.from(t).insert(rows).select(); if (error) throw error; S[t] = S[t].concat(data); }
   };
@@ -63,7 +145,7 @@
     const top = $('#top'); top.parentNode.insertBefore(b, top.nextSibling);
   }
   const timers = {};
-  function saveSoon(t, row) { if (VIEWER) return; const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { await store.put(t, row); flash(); }, 500); }
+  function saveSoon(t, row) { if (VIEWER) return; const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { try { await store.put(t, row); flash(); } catch (e) { console.error(e); } }, 500); }
   function flash() { const el = $('#savedflag'); if (el) { el.textContent = 'saved'; setTimeout(() => el.textContent = '', 1200); } }
   function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); }
 
@@ -82,13 +164,16 @@
   const nextSession = () => sessionsSorted().find(s => s.status === 'booked' && new Date(s.starts_at) > new Date(now() - 3600e3));
   const formFor = (sid, kind) => S.forms.find(f => f.session_id === sid && f.kind === kind);
   async function ensureForm(sid, kind) {
-    let f = formFor(sid, kind); if (f) return f;
     const s = S.sessions.find(x => x.id === sid);
-    f = { id: uuid(), session_id: sid, kind, data: {}, status: 'draft', due_at: kind === 'return_to_coach' ? new Date(new Date(s.starts_at) - 864e5).toISOString() : null };
-    return store.put('forms', f);
+    return ensureRow('forms', f => f.session_id === sid && f.kind === kind, {
+      id: uuid(), session_id: sid, kind, data: {}, status: 'draft',
+      due_at: kind === 'return_to_coach' && s ? new Date(new Date(s.starts_at) - 864e5).toISOString() : null
+    });
   }
   const pageRow = key => S.pages.find(p => p.key === key);
-  async function ensurePage(key) { return pageRow(key) || store.put('pages', { id: uuid(), key, data: {} }); }
+  async function ensurePage(key) {
+    return ensureRow('pages', p => p.key === key, { id: uuid(), key, data: {} });
+  }
   const isDone = c => c.status === 'done';
   function dueTag(iso, done) {
     if (done) return '<span class="pill done">done</span>';
@@ -508,10 +593,15 @@
     if (r === 'wb') {
       const spec = BOOK.find(p => p.id === a);
       if (!spec) { location.hash = '#book'; return; }
-      if (spec.store === 'page') await ensurePage(spec.key);
-      if (spec.store === 'form') {
-        const sid = (b && S.sessions.some(s => s.id === b)) ? b : defaultSid(spec.kind);
-        if (sid) { await ensureForm(sid, spec.kind); if (b !== sid) history.replaceState(null, '', location.pathname + location.search + '#wb/' + spec.id + '/' + sid); b = sid; }
+      try {
+        if (spec.store === 'page') await ensurePage(spec.key);
+        if (spec.store === 'form') {
+          const sid = (b && S.sessions.some(s => s.id === b)) ? b : defaultSid(spec.kind);
+          if (sid) { await ensureForm(sid, spec.kind); if (b !== sid) history.replaceState(null, '', location.pathname + location.search + '#wb/' + spec.id + '/' + sid); b = sid; }
+        }
+      } catch (e) {
+        // the toast already says save failed. still render the page.
+        console.error(e);
       }
     }
     document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'book', page: 'book', entries: 'book', entry: 'book', role: 'roles', wb: 'book', week: 'commitments' }[r] || r)));
