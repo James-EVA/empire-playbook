@@ -6,9 +6,9 @@ header{position:sticky;top:0;z-index:5;background:var(--ink);color:#fff;display:
 .dot{width:10px;height:10px;background:var(--y);clip-path:polygon(50% 0,100% 100%,0 100%)}
 #mode{font-size:11px;color:#bbb}
 main{max-width:760px;margin:0 auto;padding:12px 12px 96px}
-nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:6px 4px;padding-bottom:max(6px,env(safe-area-inset-bottom));z-index:5}
-nav a{flex:1;text-align:center;color:var(--mut);text-decoration:none;font-size:13px;padding:8px 2px;border-radius:10px;font-weight:600}
-nav a.on{color:var(--ink);background:var(--y)}
+#nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:6px 4px;padding-bottom:max(6px,env(safe-area-inset-bottom));z-index:5}
+#nav a{flex:1;text-align:center;color:var(--mut);text-decoration:none;font-size:13px;padding:8px 2px;border-radius:10px;font-weight:600}
+#nav a.on{color:var(--ink);background:var(--y)}
 h1{font-size:22px;margin:8px 4px 12px}
 h2{font-size:13px;letter-spacing:.1em;text-transform:uppercase;margin:18px 4px 8px;color:var(--mut)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
@@ -45,7 +45,33 @@ textarea{min-height:84px;resize:vertical}
 #modal[hidden]{display:none}
 #modal .sheet{background:#fff;width:100%;max-width:560px;border-radius:18px 18px 0 0;padding:18px;padding-bottom:max(18px,env(safe-area-inset-bottom))}
 .pillar{border-left:6px solid var(--y)}
-.rating{display:flex;gap:4px;flex-wrap:wrap}.rating b{width:30px;height:30px;display:grid;place-items:center;border-radius:8px;border:1px solid var(--line);cursor:pointer;font-size:13px}.rating b.on{background:var(--ink);color:var(--y);border-color:var(--ink)}
+.rating{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}.rating button{appearance:none;height:44px;display:grid;place-items:center;border-radius:2px;border:1.5px solid #111;background:#fff;cursor:pointer;font-size:16px;font-weight:700;color:var(--ink)}.rating button.on{background:var(--ink);color:var(--y);border-color:var(--ink)}
+.wb-screen{background:#fff;border:1.5px solid #111;padding:14px 12px 16px;margin:8px 0 0}
+.wb-top{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10px;letter-spacing:.16em;font-weight:700;color:#555;border-bottom:3px solid var(--y);padding-bottom:8px;text-transform:uppercase}
+.wb-screen h1{font-size:22px;letter-spacing:.04em;font-weight:900;text-transform:uppercase;margin:14px 0 4px}
+.wb-screen .hb-sub{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#777;margin-bottom:12px}
+.wb-screen input,.wb-screen textarea,.wb-screen select{border:1.5px solid #111;border-radius:2px}
+.wb-screen textarea.short{min-height:64px}
+.meta3{display:grid;grid-template-columns:1fr;gap:8px;margin:8px 0 4px}
+.meta3 .box{border:1.5px solid #111;padding:8px 10px}
+.meta3 .k{font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin-bottom:4px}
+.meta3 .v{font-size:15px;white-space:pre-wrap}
+a.wb-jump{display:flex;gap:10px;align-items:center;padding:12px 2px;border-top:1px solid var(--line);color:inherit;text-decoration:none}
+a.wb-jump:first-child{border-top:0}
+.wb-num{flex:none;font-weight:800;font-size:12px;letter-spacing:.02em;background:var(--y);min-width:64px;text-align:center;padding:8px 4px}
+.wb-jump .t{font-weight:800;letter-spacing:.03em;font-size:14px}
+.started{width:8px;height:8px;border-radius:50%;background:var(--y);display:inline-block;margin-left:6px;vertical-align:middle;border:1px solid #111}
+.pager{display:flex;justify-content:space-between;gap:8px;margin:14px 0 8px}
+.sessline{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
+.sessline select{width:100%}
+.pager a{flex:1;text-decoration:none;color:inherit;border:1.5px solid #111;background:#fff;padding:10px}
+.pager a.right{text-align:right}
+.pager .num{font-size:11px;letter-spacing:.12em;font-weight:800}
+.librow{border-top:1px solid var(--line);padding:8px 0}
+.wb-screen .row select,.wb-screen .row input{flex:1;width:auto;min-width:0}
+.pager a{min-width:0;font-size:13px}
+.banner-due{border-left:6px solid var(--y)}
+@media(min-width:640px){.meta3{grid-template-columns:1fr 1fr 1fr}}
 .saved{font-size:11px;color:var(--ok)}
 table.mini{width:100%;border-collapse:collapse;font-size:13px}table.mini td,table.mini th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}
 /* print / pdf: handbook page look */

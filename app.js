@@ -3,8 +3,8 @@
   const CFG = Object.assign({ supabaseUrl: '', supabaseKey: '', ownerEmail: 'james@processperfect.com.au', ownerName: 'James Russell', viewerEmails: ['juno@processperfect.com.au'] }, window.EPB_CONFIG || {});
   // viewers (30 Nov): read-only access. the database enforces it (RLS select-only for epb_private.viewers); the UI just hides edit controls.
   let VIEWER = false;
-  const WRITE_ACTS = ['toggle', 'newcommit', 'delcommit', 'newsession', 'newentry', 'newrole', 'delrole', 'snapshot', 'actions2commit'];
-  const { FORMS, PAGES, ENTRIES, ROLE, PILLARS } = window.EPB_DEFS;
+  const WRITE_ACTS = ['toggle', 'newcommit', 'delcommit', 'newsession', 'newentry', 'newrole', 'delrole', 'snapshot', 'actions2commit', 'libtoday'];
+  const { FORMS, PAGES, ENTRIES, ROLE, PILLARS, BOOK } = window.EPB_DEFS;
   const TABLES = ['sessions', 'forms', 'commitments', 'pages', 'entries', 'pillar_snapshots', 'role_sheets'];
   const $ = s => document.querySelector(s);
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,7 +50,7 @@
   function lockForViewer() {
     if (!VIEWER) return;
     const app = $('#app');
-    app.querySelectorAll('input, textarea, select').forEach(el => { if (el.id !== 'tzsel') { el.disabled = true; el.readOnly = true; } });
+    app.querySelectorAll('input, textarea, select').forEach(el => { if (el.id !== 'tzsel' && el.id !== 'sesswitch') { el.disabled = true; el.readOnly = true; } });
     app.querySelectorAll('[data-addrow], [data-rate], [data-libchk], [data-act-status]').forEach(el => { el.style.pointerEvents = 'none'; if (el.matches('[data-addrow]')) el.style.display = 'none'; });
     app.querySelectorAll('[data-act]').forEach(el => { if (WRITE_ACTS.includes(el.dataset.act)) el.style.display = 'none'; });
     app.querySelectorAll('a.tag').forEach(el => { if (el.textContent.trim() === 'edit') el.textContent = 'view'; });
@@ -102,6 +102,7 @@
 
   // ---------- generic field renderer ----------
   function fieldHTML(f, obj, path) {
+    if (f.type === 'head') return `<h2>${esc(f.label)}</h2>`;
     const id = path + f.k, v = obj[f.k];
     if (f.type === 'rows') {
       const rows = Array.isArray(v) ? v.slice() : [];
@@ -127,7 +128,9 @@
   function bindEditor(rerender) {
     const app = $('#app');
     app.oninput = e => {
-      const t = e.target; if (!CUR) return;
+      const t = e.target;
+      if (t.id === 'sesswitch') { location.hash = '#wb/' + t.dataset.page + '/' + t.value; return; }
+      if (!CUR) return;
       if (t.dataset.row) { const k = t.dataset.row, i = +t.dataset.i; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); while (arr.length <= i) arr.push({}); arr[i][t.dataset.c] = t.value; }
       else if (t.dataset.k) CUR.obj[t.dataset.k] = t.value;
       else return;
@@ -157,7 +160,7 @@
     ${ns ? `<div class="card hero"><div class="muted">NEXT SESSION ${ns.number} · ${esc(ns.coach)}</div><div class="big">${esc(both(ns.starts_at))}</div>
       <div class="muted">${days > 0 ? days + ' day' + (days > 1 ? 's' : '') + ' to go' : 'today'} · ${esc(ns.notes || '')}</div>
       <div style="margin:12px 0 6px" class="row"><span class="sp">commitments done</span><b>${done}/${cs.length}</b></div><div class="bar"><i style="width:${pct(done, cs.length)}%"></i></div>
-      <div class="row" style="margin-top:12px"><a class="btn" href="#form/${ns.id}/return_to_coach">return to coach form</a><a class="btn ghost" href="#session/${ns.id}">session</a></div></div>` : '<div class="card">no session booked. add one in sessions.</div>'}
+      <div class="row" style="margin-top:12px"><a class="btn" href="#wb/p48/${ns.id}">open p48</a><a class="btn ghost" href="#session/${ns.id}">session</a></div></div>` : '<div class="card">no session booked. add one in sessions.</div>'}
     ${rtc ? `<div class="card"><div class="row"><b class="sp">RETURN TO COACH (p48)</b>${rtc.status === 'sent_by_james' ? '<span class="pill done">sent</span>' : dueTag(rtc.due_at)}</div>
       <div class="muted">due ${esc(both(rtc.due_at))}. fill it, make the PDF, you send it on WhatsApp.</div></div>` : ''}
     <h2>this week</h2><div class="card">${Object.keys(byDay).sort().map(k => `<div class="muted" style="margin-top:8px;font-weight:700">${k === 'unscheduled' ? 'no slot yet' : esc(fmtD(byDay[k][0].slot_start))}</div>${byDay[k].map(itemHTML).join('')}`).join('') || '<p class="muted">all clear.</p>'}</div>
@@ -171,7 +174,7 @@
   V.commitments = () => {
     const groups = sessionsSorted().map(s => ({ s, cs: S.commitments.filter(c => c.session_id === s.id).sort((a, b) => a.sort - b.sort) }));
     const loose = S.commitments.filter(c => !c.session_id);
-    return `<h1>commitments</h1><div class="row"><button class="btn" data-act="newcommit">+ add commitment</button></div>` +
+    return `<h1>commitments</h1><p class="muted pad" style="padding-top:0">The checklist of what you said you'd do. The handbook itself is in the workbook.</p><div class="row"><button class="btn" data-act="newcommit">+ add commitment</button><a class="btn ghost" href="#week">this week</a><a class="btn ghost" href="#book">workbook</a></div>` +
       groups.filter(g => g.cs.length).map(g => `<h2>from session ${g.s.number} · ${esc(fmtD(g.s.starts_at))} · ${g.cs.filter(isDone).length}/${g.cs.length} done</h2><div class="card">${g.cs.map(itemHTML).join('')}</div>`).join('') +
       (loose.length ? `<h2>other</h2><div class="card">${loose.map(itemHTML).join('')}</div>` : '');
   };
@@ -194,7 +197,7 @@
   V.session = id => {
     const s = S.sessions.find(x => x.id === id); if (!s) return '<p>not found</p>';
     CUR = null;
-    const f = k => { const r = formFor(s.id, k); const d = FORMS[k]; return `<a class="li" href="#form/${s.id}/${k}"><div><b>${esc(d.title)}</b> <span class="tag">${d.page}</span><div class="muted">${esc(d.when)}${r && r.due_at ? ' · due ' + esc(both(r.due_at)) : ''}</div></div><div>${r ? (r.status === 'sent_by_james' ? '<span class="pill done">sent</span>' : r.status === 'ready' ? '<span class="pill soon">ready</span>' : '<span class="pill">draft</span>') : '<span class="pill">new</span>'}</div></a>`; };
+    const f = k => { const r = formFor(s.id, k); const d = FORMS[k]; const id = ({ session_focus_plan: 'p46', reflection: 'p47', return_to_coach: 'p48' })[k]; return `<a class="li" href="#wb/${id}/${s.id}"><div><b>${esc(d.title)}</b> <span class="tag">${d.page}</span><div class="muted">${esc(d.when)}${r && r.due_at ? ' · due ' + esc(both(r.due_at)) : ''}</div></div><div>${r ? (r.status === 'sent_by_james' ? '<span class="pill done">sent</span>' : r.status === 'ready' ? '<span class="pill soon">ready</span>' : '<span class="pill">draft</span>') : '<span class="pill">new</span>'}</div></a>`; };
     return `<h1>session ${s.number}</h1><div class="card hero"><div class="big">${esc(both(s.starts_at))}</div><div class="muted">${esc(s.coach)} · ${s.minutes} min · ${s.status}</div></div>
       <h2>before</h2><div class="card list">${f('return_to_coach')}</div>
       <h2>during / after</h2><div class="card list">${f('session_focus_plan')}${f('reflection')}</div>
@@ -215,26 +218,150 @@
       <select data-act-status data-fid="${r.id}" style="width:auto">${[['draft', 'draft'], ['ready', 'ready'], ['sent_by_james', 'i sent it']].map(([v, l]) => `<option value="${v}" ${v === r.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <span id="savedflag" class="saved"></span></div><p class="muted pad">the app never sends. you send the PDF to MarieCris (WhatsApp or email).</p>`;
   };
-  V.book = () => `<h1>handbook</h1><div class="card list">` +
-    ['library', 'life_board', 'life_dna', 'pillars', 'bank_zone', 'branding'].map(k => `<a class="li" href="#page/${k}"><div><b>${esc(PAGES[k].title)}</b><div class="muted">${PAGES[k].page} · ${esc(PAGES[k].sub)}</div></div><span>›</span></a>`).join('') +
-    Object.keys(ENTRIES).map(k => `<a class="li" href="#entries/${k}"><div><b>${esc(ENTRIES[k].title)}</b><div class="muted">${ENTRIES[k].page} · ${esc(ENTRIES[k].sub)}</div></div><span>›</span></a>`).join('') +
-    `<a class="li" href="#roles"><div><b>ROLE SHEETS</b><div class="muted">role definition standard</div></div><span>›</span></a></div>`;
-  V.page = key => {
-    const r = pageRow(key), def = PAGES[key]; if (!r) return '<p>loading…</p>';
-    CUR = { table: 'pages', row: r, obj: r.data, def };
-    const body = def.special === 'pillars' ? pillarsHTML(r.data) : (def.fields ? `<div class="card">${formBody(def)}</div>` : formBody(def));
-    return `<h1>${esc(def.title)}</h1><div class="muted pad" style="padding-top:0">${def.page} · ${esc(def.sub)}</div>${body}
-      <div class="card row"><button class="btn" data-act="pdfpage" data-key="${key}">make PDF</button>${def.special === 'pillars' ? '<button class="btn ghost" data-act="snapshot">save today\'s ratings</button>' : ''}<span id="savedflag" class="saved"></span></div>`;
-  };
-  function pillarsHTML(d) {
-    return `<div class="card muted">step 1: one sentence, "if my pillar of X was 10/10 it would look like…". step 2: rate on trajectory, not realisation. step 3: one thing to introduce: daily, weekly, monthly.</div>` +
-      PILLARS.map(([k, n]) => `<div class="card pillar"><b>${esc(n.toUpperCase())}</b>
-      <label class="f">10/10 looks like</label><textarea data-k="${k}_sentence">${esc(d[k + '_sentence'] || '')}</textarea>
-      <label class="f">Rating (trajectory)</label><div class="rating">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => `<b class="${d[k + '_rating'] === i ? 'on' : ''}" data-rate="${k}:${i}">${i}</b>`).join('')}</div>
-      <label class="f">Daily</label><input data-k="${k}_daily" value="${esc(d[k + '_daily'] || '')}">
-      <label class="f">Weekly</label><input data-k="${k}_weekly" value="${esc(d[k + '_weekly'] || '')}">
-      <label class="f">Monthly</label><input data-k="${k}_monthly" value="${esc(d[k + '_monthly'] || '')}"></div>`).join('');
+  function hasText(v) {
+    if (v == null || v === '') return false;
+    if (Array.isArray(v)) return v.some(hasText);
+    if (typeof v === 'object') return Object.keys(v).some(k => k.charAt(0) !== '_' && hasText(v[k]));
+    return String(v).trim() !== '';
   }
+  function pageHas(spec) {
+    if (spec.store === 'page') {
+      const data = (pageRow(spec.key) || {}).data || {};
+      if (spec.fields) return spec.fields.some(f => f.k && hasText(data[f.k]));
+      if (spec.special === 'library') return PAGES.library.fields.some(f => hasText(data[f.k]));
+      if (spec.special === 'vision') return (data.goals || []).some(g => hasText(g.goal) || hasText(g.pillar) || hasText(g.by));
+      if (spec.special === 'gratitude') return (data.goals || []).some(g => hasText(g.achieved) || hasText(g.gratitude));
+      if (spec.special === 'pillars') {
+        const list = spec.half === 'second' ? PILLARS.slice(4) : PILLARS.slice(0, 4);
+        return list.some(([k]) => hasText(data[k + '_sentence']) || data[k + '_rating'] || hasText(data[k + '_daily']) || hasText(data[k + '_weekly']) || hasText(data[k + '_monthly']));
+      }
+      return hasText(data);
+    }
+    if (spec.store === 'form') return S.forms.some(f => f.kind === spec.kind && hasText(f.data));
+    if (spec.store === 'entries') return S.entries.some(e => e.kind === spec.kind && hasText(e.data));
+    return false;
+  }
+  function defaultSid(kind) {
+    const list = sessionsSorted();
+    if (!list.length) return null;
+    if (kind === 'return_to_coach') { const n = nextSession(); if (n) return n.id; }
+    if (kind === 'reflection' || kind === 'session_focus_plan') {
+      const past = list.filter(s => s.status === 'done' || new Date(s.starts_at) <= now());
+      if (past.length) return past[past.length - 1].id;
+    }
+    return (nextSession() || list[list.length - 1]).id;
+  }
+  function goalsField(part) {
+    if (part === 'vision') return { k: 'goals', label: 'Goals / vision', type: 'rows', min: 3, cols: [
+      { k: 'goal', label: 'Goal', type: 'text' }, { k: 'pillar', label: 'Pillar', type: 'select', options: [''].concat(PILLARS.map(p => p[1])) },
+      { k: 'by', label: 'By when', type: 'date' }, { k: 'achieved', label: 'Achieved (moves to p7)', type: 'date' }] };
+    return { k: 'goals', label: 'Accomplishment / gratitude', type: 'rows', min: 1, cols: [
+      { k: 'goal', label: 'Goal', type: 'text' }, { k: 'achieved', label: 'Achieved', type: 'date' }, { k: 'gratitude', label: 'Gratitude', type: 'area' }] };
+  }
+  function sheetOpen(spec) {
+    return `<article class="wb-screen"><div class="wb-top"><span>Empire Circle · Student Handbook</span><span id="savedflag" class="saved"></span><span>${esc(spec.num)}</span></div><h1>${esc(spec.title)}</h1>${spec.sub ? `<div class="hb-sub">${esc(spec.sub)}</div>` : ''}`;
+  }
+  function pagerHTML(id, sid) {
+    const i = BOOK.findIndex(p => p.id === id);
+    const link = (p, cls) => p ? `<a class="${cls}" href="#wb/${p.id}${p.store === 'form' && sid ? '/' + sid : ''}"><div class="num">${esc(p.num)}</div><div>${esc(p.title)}</div></a>` : '<span></span>';
+    return `<div class="pager">${link(BOOK[i - 1], 'left')}${link(BOOK[i + 1], 'right')}</div>`;
+  }
+  function sessionSwitch(pageId, currentId) {
+    if (!S.sessions.length) return `<p class="muted">No session booked yet.</p><button type="button" class="btn" data-act="newsession" data-back="${pageId}">+ book a session</button>`;
+    const opts = sessionsSorted().map(s => `<option value="${s.id}" ${s.id === currentId ? 'selected' : ''}>session ${s.number} · ${esc(fmtD(s.starts_at))}</option>`).join('');
+    return `<label class="f" for="sesswitch">Session</label><div class="sessline"><select id="sesswitch" data-page="${pageId}">${opts}</select><button type="button" class="btn ghost sm" data-act="newsession" data-back="${pageId}">+ session</button></div>`;
+  }
+  function nameDateMeta(s, data, withToday) {
+    const mid = withToday
+      ? `<div class="box"><label class="f" for="todays_date">Today's date</label><input id="todays_date" type="date" data-k="todays_date" value="${esc((data && data.todays_date) || '')}"></div>`
+      : `<div class="box"><div class="k">Coach</div><div class="v">${esc(s.coach)}</div></div>`;
+    return `<div class="meta3"><div class="box"><div class="k">Name</div><div class="v">${esc(CFG.ownerName)}</div></div>${mid}<div class="box"><div class="k">Session date</div><div class="v">${esc(fmt(s.starts_at, TZ.coach))} AEDT<div class="muted">${esc(fmt(s.starts_at, TZ.here))} ${esc(TZL[TZ.here] || '')}</div></div></div></div>`;
+  }
+  function libraryHTML(d) {
+    const row = f => `<div class="librow"><div class="t">${esc(f.label)}</div><label class="f" for="d_${f.k}">Completed</label><div class="row"><input id="d_${f.k}" type="date" data-k="${esc(f.k)}" value="${esc(d[f.k] || '')}"><button type="button" class="btn ghost sm" data-act="libtoday" data-k="${esc(f.k)}">today</button></div></div>`;
+    const on = PAGES.library.fields.filter(f => !f.live), live = PAGES.library.fields.filter(f => f.live);
+    return `<h2>On demand</h2>${on.map(row).join('')}<h2>Live events</h2>${live.map(row).join('')}`;
+  }
+  function historyHTML(list) {
+    const snaps = S.pillar_snapshots.slice().sort((a, b) => a.taken_at.localeCompare(b.taken_at));
+    const last = snaps[snaps.length - 1];
+    const days = last ? Math.floor((now() - new Date(last.taken_at)) / 864e5) : null;
+    const note = days == null ? 'Nothing filed yet. Re-rate every 90 days.' : (days >= 90 ? 'Last filed ' + days + ' days ago. Time to re-rate (every 90 days).' : 'Last filed ' + days + ' day' + (days === 1 ? '' : 's') + ' ago. Re-rate every 90 days.');
+    const table = snaps.length ? `<table class="mini"><tr><th>Pillar</th>${snaps.map(s => `<th>${esc(fmtD(s.taken_at))}</th>`).join('')}</tr>${list.map(([k, n]) => `<tr><td>${esc(n)}</td>${snaps.map(s => `<td>${s.ratings && s.ratings[k] || '—'}</td>`).join('')}</tr>`).join('')}</table>` : '';
+    return `<h2>Rating history</h2><p class="muted">${esc(note)} What you type saves on its own. Save today's ratings files a copy for the 90-day history.</p>${table}<div class="row" style="margin-top:8px"><button type="button" class="btn ghost" data-act="snapshot">save today's ratings</button></div>`;
+  }
+  function pillarsHTML(d, half) {
+    const list = half === 'second' ? PILLARS.slice(4) : PILLARS.slice(0, 4);
+    const cards = list.map(([k, n]) => `<div class="card pillar"><b>${esc(n.toUpperCase())}</b>
+      <label class="f">If my pillar of ${esc(n)} was 10/10 it would look like</label><textarea data-k="${k}_sentence">${esc(d[k + '_sentence'] || '')}</textarea>
+      <label class="f">Rating (trajectory, not realisation)</label><div class="rating">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => `<button type="button" class="${d[k + '_rating'] === i ? 'on' : ''}" data-rate="${k}:${i}">${i}</button>`).join('')}</div>
+      <h2>One thing I can introduce to improve</h2>
+      <label class="f">Daily</label><textarea class="short" data-k="${k}_daily">${esc(d[k + '_daily'] || '')}</textarea>
+      <label class="f">Weekly</label><textarea class="short" data-k="${k}_weekly">${esc(d[k + '_weekly'] || '')}</textarea>
+      <label class="f">Monthly</label><textarea class="short" data-k="${k}_monthly">${esc(d[k + '_monthly'] || '')}</textarea></div>`).join('');
+    return `<p class="muted">One sentence for 10/10. Rate on trajectory, not realisation. Then one thing to introduce: daily, weekly, monthly.</p>` + cards + historyHTML(list);
+  }
+  V.book = () => {
+    const ns = nextSession();
+    const rtc = ns && formFor(ns.id, 'return_to_coach');
+    const due = ns && rtc && rtc.status !== 'sent_by_james' ? `<div class="card banner-due"><div class="muted">NEXT · SESSION ${ns.number} · ${esc(fmtD(ns.starts_at))}</div><div class="big">p48 · Return to coach</div><div class="muted">${rtc.due_at ? 'due ' + esc(both(rtc.due_at)) : '24 hours prior'}. Fill it in, make the PDF, you send it.</div><div class="row" style="margin-top:10px"><a class="btn" href="#wb/p48/${ns.id}">open p48</a></div></div>` : '';
+    const jumps = BOOK.map(p => `<a class="wb-jump" href="#wb/${p.id}"><span class="wb-num">${esc(p.num)}</span><span class="sp"><span class="t">${esc(p.title)}</span>${pageHas(p) ? '<i class="started"></i>' : ''}<div class="muted">${esc(p.sub || '')}</div></span></a>`).join('');
+    return `<h1>workbook</h1><p class="muted pad" style="padding-top:0">The handbook, in order. Open a page and fill it in. It saves as you type.</p>${due}<div class="card" style="padding-top:4px;padding-bottom:4px">${jumps}</div>
+      <h2>Also</h2><div class="card" style="padding-top:4px;padding-bottom:4px"><a class="wb-jump" href="#roles"><span class="wb-num">roles</span><span class="sp"><span class="t">ROLE SHEETS</span><div class="muted">Role description, critical factors, critical numbers, lag KPIs, last week</div></span></a>
+      <a class="wb-jump" href="#commitments"><span class="wb-num">list</span><span class="sp"><span class="t">COMMITMENTS</span><div class="muted">What you said you'd do</div></span></a></div>
+      <div class="row"><a class="btn ghost" href="#week">this week</a><a class="btn ghost" href="#progress">progress</a><a class="btn ghost" href="#settings">settings</a><a class="btn ghost" href="#sessions">sessions</a></div>`;
+  };
+  V.wb = (id, sid) => {
+    const spec = BOOK.find(p => p.id === id);
+    if (!spec) return '<p>That page is not in the book yet.</p>';
+    let body = '';
+    if (spec.store === 'page') {
+      const r = pageRow(spec.key);
+      if (!r) return '<p>loading…</p>';
+      if (spec.special === 'library') {
+        CUR = { table: 'pages', row: r, obj: r.data, def: PAGES.library };
+        body = libraryHTML(r.data) + `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdfpage" data-key="library">make PDF</button></div>`;
+      } else if (spec.special === 'vision' || spec.special === 'gratitude') {
+        const f = goalsField(spec.special);
+        CUR = { table: 'pages', row: r, obj: r.data, def: { fields: [f] } };
+        body = (spec.special === 'gratitude' ? '<p class="muted">When a goal on p6 gets an achieved date, record the gratitude here.</p>' : '<p class="muted">12-month goals. An achieved date moves the goal onto p7.</p>') + fieldHTML(f, r.data, 'f_') + `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdfwb" data-id="${spec.id}">make PDF</button></div>`;
+      } else if (spec.special === 'pillars') {
+        CUR = { table: 'pages', row: r, obj: r.data, def: PAGES.pillars };
+        body = pillarsHTML(r.data, spec.half) + `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdfpage" data-key="pillars">make PDF (p16 and p17)</button></div>`;
+      } else {
+        const def = { title: spec.title, page: spec.num, sub: spec.sub, fields: spec.fields };
+        CUR = { table: 'pages', row: r, obj: r.data, def };
+        body = formBody(def) + `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdfwb" data-id="${spec.id}">make PDF</button></div>`;
+      }
+    } else if (spec.store === 'entries') {
+      CUR = null;
+      const list = S.entries.filter(e => e.kind === spec.kind).sort((a, b) => (b.data.date || '').localeCompare(a.data.date || ''));
+      body = `<p class="muted">Same sheet each time. Add one per event or mentoring session.</p><div class="row"><button type="button" class="btn" data-act="newentry" data-kind="${spec.kind}">+ new</button></div><div class="card list">${list.map(e => `<a class="li" href="#entry/${e.id}"><div><b>${esc(e.data.event || e.data.mentor || e.data.date || 'untitled')}</b><div class="muted">${esc(e.data.date || '')}</div></div><span>›</span></a>`).join('') || '<p class="muted">none yet.</p>'}</div>`;
+    } else if (spec.store === 'form') {
+      const s = S.sessions.find(x => x.id === sid);
+      const row = s && formFor(s.id, spec.kind);
+      body = sessionSwitch(spec.id, s && s.id);
+      if (s && row) {
+        const def = FORMS[spec.kind];
+        const shown = def.fields ? Object.assign({}, def, { fields: def.fields.filter(f => f.k !== 'todays_date') }) : def;
+        CUR = { table: 'forms', row: row, obj: row.data, def: shown };
+        body += nameDateMeta(s, row.data, spec.kind === 'return_to_coach');
+        if (row.due_at) body += `<p class="muted">due ${esc(both(row.due_at))}</p>`;
+        body += (shown.fields ? formBody(shown) : '') + (shown.groups ? formBody(shown) : '');
+        if (spec.kind === 'session_focus_plan') body += `<div class="row" style="margin-top:12px"><button type="button" class="btn ghost" data-act="actions2commit" data-sid="${s.id}">turn these actions into commitments</button></div>`;
+        const pack = spec.kind === 'return_to_coach' ? `<button type="button" class="btn ghost" data-act="pack" data-sid="${s.id}" data-pack="pre">pre-session pack</button>` : (spec.kind === 'reflection' ? `<button type="button" class="btn ghost" data-act="pack" data-sid="${s.id}" data-pack="post">post-session pack</button>` : '');
+        body += `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdf" data-fid="${row.id}">make PDF</button>${pack}<select data-act-status data-fid="${row.id}" style="width:auto">${[['draft', 'draft'], ['ready', 'ready'], ['sent_by_james', 'i sent it']].map(([v, l]) => `<option value="${v}" ${v === row.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div><p class="muted">Nothing is sent for you. Download the PDF, or use the share sheet, then you send it to MarieCris.</p>`;
+      }
+    }
+    return sheetOpen(spec) + body + '</article>' + pagerHTML(spec.id, sid);
+  };
+  V.page = key => {
+    const r = pageRow(key), def = PAGES[key]; if (!def) return '<p>not found</p>'; if (!r) return '<p>loading…</p>';
+    CUR = { table: 'pages', row: r, obj: r.data, def };
+    const body = def.special === 'pillars' ? pillarsHTML(r.data, 'first') + pillarsHTML(r.data, 'second') : (def.fields ? `<div class="card">${formBody(def)}</div>` : formBody(def));
+    return `<h1>${esc(def.title)}</h1><div class="muted pad" style="padding-top:0">${def.page} · ${esc(def.sub || '')}</div>${body}
+      <div class="card row"><button class="btn" data-act="pdfpage" data-key="${key}">make PDF</button><span id="savedflag" class="saved"></span></div>`;
+  };
   V.entries = kind => {
     const def = ENTRIES[kind]; CUR = null;
     const list = S.entries.filter(e => e.kind === kind).sort((a, b) => (b.data.date || '').localeCompare(a.data.date || ''));
@@ -244,7 +371,9 @@
   V.entry = id => {
     const r = S.entries.find(e => e.id === id); if (!r) return '<p>not found</p>'; const def = ENTRIES[r.kind];
     CUR = { table: 'entries', row: r, obj: r.data, def };
-    return `<h1>${esc(def.title)}</h1><div class="card">${formBody(def)}</div><div class="card row"><button class="btn" data-act="pdfentry" data-id="${id}">make PDF</button><a class="btn ghost" href="#entries/${r.kind}">back</a><span id="savedflag" class="saved"></span></div>`;
+    const back = r.kind === 'mentoring' ? '#wb/p30' : '#wb/p22';
+    const spec = BOOK.find(p => p.kind === r.kind) || { num: def.page, title: def.title, sub: def.sub };
+    return sheetOpen(spec) + formBody(def) + `<div class="row" style="margin-top:12px"><button type="button" class="btn" data-act="pdfentry" data-id="${id}">make PDF</button><a class="btn ghost" href="${back}">all ${esc(def.page)}</a></div><p class="muted">The app never sends.</p></article>`;
   };
   V.roles = () => {
     CUR = null;
@@ -274,17 +403,20 @@
     <p class="muted">coach times always show in Melbourne (AEDT) too.</p>
     <p class="muted">storage: ${store.name === 'local' ? 'this device only (local mode)' : 'Supabase, signed in as ' + esc(CFG.ownerEmail)}</p>
     ${store.name === 'local' ? '<button class="btn ghost" data-act="exportjson">export backup (json)</button>' : '<button class="btn ghost" data-act="signout">sign out</button>'}</div>`;
+  V.week = () => '<p class="muted pad"><a href="#book">← workbook</a></p>' + V.today();
 
   // ---------- actions ----------
   const ACTIONS = {
     async toggle(d) { const c = S.commitments.find(x => x.id === d.id); c.status = isDone(c) ? 'scheduled' : 'done'; c.done_at = isDone(c) ? now().toISOString() : null; await store.put('commitments', c); route(); },
     async newcommit() { const ns = nextSession(); const prior = ns ? sessionsSorted().filter(s => s.number < ns.number).pop() : null; const c = { id: uuid(), session_id: (prior || ns || {}).id || null, title: 'new commitment', who: 'James', status: 'todo', sort: S.commitments.length, source: '', notes: '' }; await store.put('commitments', c); location.hash = '#commit/' + c.id; },
     async delcommit(d) { if (!confirm('delete this commitment?')) return; await store.del('commitments', d.id); location.hash = '#commitments'; },
-    async newsession() { const last = sessionsSorted().pop(); const start = last ? new Date(new Date(last.starts_at).getTime() + 14 * 864e5) : now(); const s = { id: uuid(), number: (last ? last.number : 0) + 1, starts_at: start.toISOString(), minutes: 30, status: 'booked', coach: 'MarieCris Beygel', notes: '', links: {} }; await store.put('sessions', s); await ensureForm(s.id, 'return_to_coach'); location.hash = '#session/' + s.id; },
+    async newsession(d) { const last = sessionsSorted().pop(); const start = last ? new Date(new Date(last.starts_at).getTime() + 14 * 864e5) : now(); const s = { id: uuid(), number: (last ? last.number : 0) + 1, starts_at: start.toISOString(), minutes: 30, status: 'booked', coach: 'MarieCris Beygel', notes: '', links: {} }; await store.put('sessions', s); await ensureForm(s.id, 'return_to_coach'); location.hash = d && d.back ? '#wb/' + d.back + '/' + s.id : '#session/' + s.id; },
     async newentry(d) { const e = { id: uuid(), kind: d.kind, data: { date: dayKey(now().toISOString()) } }; await store.put('entries', e); location.hash = '#entry/' + e.id; },
     async newrole() { const n = prompt('team member name?'); if (!n) return; const r = { id: uuid(), person: n, role: '', reports_to: '', description: '', critical_factors: [], critical_numbers: [], lag_kpis: [], last_week: '' }; await store.put('role_sheets', r); location.hash = '#role/' + r.id; },
     async delrole(d) { if (!confirm('delete this role sheet?')) return; await store.del('role_sheets', d.id); location.hash = '#roles'; },
-    async snapshot() { const d = pageRow('pillars').data; const ratings = {}; PILLARS.forEach(([k]) => { if (d[k + '_rating']) ratings[k] = d[k + '_rating']; }); await store.put('pillar_snapshots', { id: uuid(), taken_at: now().toISOString(), ratings }); toast('ratings saved to progress'); },
+    async snapshot() { const d = (pageRow('pillars') || {}).data || {}; const ratings = {}; PILLARS.forEach(([k]) => { if (d[k + '_rating']) ratings[k] = d[k + '_rating']; }); await store.put('pillar_snapshots', { id: uuid(), taken_at: now().toISOString(), ratings }); toast('ratings filed in history'); route(); },
+    libtoday(d) { if (!CUR || !d.k) return; const v = dayKey(now().toISOString()); CUR.obj[d.k] = v; const input = document.querySelector('[data-k="' + d.k + '"]'); if (input) input.value = v; saveSoon(CUR.table, CUR.row); },
+    pdfwb(d) { const spec = BOOK.find(p => p.id === d.id); const r = pageRow(spec.key); const fields = spec.fields || [goalsField(spec.special)]; makePDF([genericPage({ title: spec.title, page: spec.num, sub: spec.sub, fields: fields }, r.data)], fileName(spec.title + ' ' + spec.num)); },
     async actions2commit(d) { const r = formFor(d.sid, 'session_focus_plan'); let n = 0; for (const g of [1, 2, 3]) for (const a of (r.data['g' + g + '_actions'] || [])) { if (!a.action || a._c) continue; a._c = 1; n++; await store.put('commitments', { id: uuid(), session_id: d.sid, title: a.action, who: 'James', status: 'todo', due_at: a.fortnight ? new Date(a.fortnight + 'T17:00:00').toISOString() : null, source: 'p46 goal ' + g + ': ' + (r.data['g' + g + '_goal'] || ''), notes: '', sort: S.commitments.length }); } await store.put('forms', r); toast(n + ' commitment' + (n === 1 ? '' : 's') + ' added'); },
     pdf(d) { const r = S.forms.find(f => f.id === d.fid); makePDF([formPage(r)], fileName(FORMS[r.kind].short, S.sessions.find(s => s.id === r.session_id))); },
     pack(d) { const s = S.sessions.find(x => x.id === d.sid); (async () => {
@@ -314,7 +446,7 @@
   const hbFoot = () => `<div class="foot"><span>${esc(CFG.ownerName)}</span><span>prepared ${esc(fmt(now().toISOString(), TZ.here))} ${TZL[TZ.here] || ''}</span></div>`;
   const box = (k, v) => `<div class="box"><div class="k">${esc(k)}</div><div class="v">${esc(v || '')}</div></div>`;
   function rowsTable(f, v) { const rows = (Array.isArray(v) ? v : []).filter(r => r && f.cols.some(c => r[c.k])); while (rows.length < (f.min || 1)) rows.push({}); return `<div class="k" style="margin-top:8px">${esc(f.label)}</div><table><tr>${f.cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr>${rows.map(r => `<tr>${f.cols.map(c => `<td>${esc(r[c.k] || '')}&nbsp;</td>`).join('')}</tr>`).join('')}</table>`; }
-  const fieldOut = (f, o) => f.type === 'rows' ? rowsTable(f, o[f.k]) : f.check ? `<tr><td>${esc(f.label)}</td><td>${esc(o[f.k] || '__/__/__')}</td></tr>` : box(f.label, o[f.k]);
+  const fieldOut = (f, o) => f.type === 'head' ? '' : f.type === 'rows' ? rowsTable(f, o[f.k]) : f.check ? `<tr><td>${esc(f.label)}</td><td>${esc(o[f.k] || '__/__/__')}</td></tr>` : box(f.label, o[f.k]);
   function formPage(r) {
     const def = FORMS[r.kind], s = S.sessions.find(x => x.id === r.session_id), d = r.data;
     const meta = `<div class="meta"><div><div class="k">Name</div><div class="v">${esc(CFG.ownerName)}</div></div>
@@ -322,7 +454,7 @@
       <div><div class="k">Session date</div><div class="v">${esc(fmt(s.starts_at, TZ.coach))} AEDT<br><span style="font-size:11px;color:#666">${esc(fmtT(s.starts_at, TZ.here))} ${TZL[TZ.here] || ''}</span></div></div></div>`;
     let body;
     if (def.groups) body = def.groups.map(g => `<div class="goal"><div class="gh">${esc(g.group)}${d[g.fields[2].k] ? ' · PRIORITY ' + esc(d[g.fields[2].k]) : ''}</div>${box('Key goal', d[g.fields[0].k])}${box('Outcome', d[g.fields[1].k])}${rowsTable(g.fields[3], d[g.fields[3].k])}</div>`).join('');
-    else body = def.fields.filter(f => f.k !== 'todays_date').map(f => fieldOut(f, d)).join('');
+    else body = def.fields.filter(f => f.k !== 'todays_date' && f.type !== 'head').map(f => fieldOut(f, d)).join('');
     return `<div class="hb">${hbTop(def.page)}<h1>${esc(def.title)}</h1><div class="hb-sub">session ${s.number} · ${esc(def.when)}</div>${meta}${body}${hbFoot()}</div>`;
   }
   function commitPage(s) {
@@ -337,7 +469,7 @@
   }
   function pagePage(key, d) {
     if (key !== 'pillars') return genericPage(PAGES[key], d);
-    const half = (list, p) => `<div class="hb">${hbTop(p)}<h1>LIFE PILLARS</h1><div class="hb-sub">one thing I can introduce to improve</div>
+    const half = (list, p) => `<div class="hb">${hbTop(p)}<h1>LIFE PILLAR</h1><div class="hb-sub">one thing I can introduce to improve</div>
       ${list.map(([k, n]) => `<div class="goal"><div class="gh">${esc(n.toUpperCase())} · ${d[k + '_rating'] ? d[k + '_rating'] + '/10' : '__/10'}</div>${box('If my pillar of ' + n + ' was 10/10 it would look like', d[k + '_sentence'])}
       <table><tr><th>Daily</th><th>Weekly</th><th>Monthly</th></tr><tr><td>${esc(d[k + '_daily'] || '')}&nbsp;</td><td>${esc(d[k + '_weekly'] || '')}&nbsp;</td><td>${esc(d[k + '_monthly'] || '')}&nbsp;</td></tr></table></div>`).join('')}${hbFoot()}</div>`;
     return half(PILLARS.slice(0, 4), 'p16') + half(PILLARS.slice(4), 'p17');
@@ -361,11 +493,29 @@
 
   // ---------- router ----------
   async function route() {
-    const [r, a, b] = (location.hash.slice(1) || 'today').split('/');
-    if (r === 'form') await ensureForm(a, b);
-    if (r === 'page') await ensurePage(a);
-    document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'sessions', page: 'book', entries: 'book', entry: 'book', role: 'roles' }[r] || r)));
-    const render = () => { CUR = null; $('#app').innerHTML = (V[r] || V.today)(a, b); };
+    let raw = location.hash.slice(1);
+    if (!raw || raw.indexOf('access_token=') !== -1 || raw.indexOf('error=') !== -1 || raw.indexOf('error_description=') !== -1) {
+      history.replaceState(null, '', location.pathname + location.search + '#book');
+      raw = 'book';
+    }
+    let [r, a, b] = raw.split('/');
+    if (r === 'today') { history.replaceState(null, '', location.pathname + location.search + '#book'); r = 'book'; a = undefined; b = undefined; }
+    const pageAlias = { library: 'p4', life_board: 'p6', life_dna: 'p11', pillars: 'p16', bank_zone: 'p18', branding: 'p20' };
+    if (r === 'page' && pageAlias[a]) { location.hash = '#wb/' + pageAlias[a]; return; }
+    const formAlias = { session_focus_plan: 'p46', reflection: 'p47', return_to_coach: 'p48' };
+    if (r === 'form' && formAlias[b]) { location.hash = '#wb/' + formAlias[b] + (a ? '/' + a : ''); return; }
+    if (r === 'entries') { location.hash = '#wb/' + (a === 'mentoring' ? 'p30' : 'p22'); return; }
+    if (r === 'wb') {
+      const spec = BOOK.find(p => p.id === a);
+      if (!spec) { location.hash = '#book'; return; }
+      if (spec.store === 'page') await ensurePage(spec.key);
+      if (spec.store === 'form') {
+        const sid = (b && S.sessions.some(s => s.id === b)) ? b : defaultSid(spec.kind);
+        if (sid) { await ensureForm(sid, spec.kind); if (b !== sid) history.replaceState(null, '', location.pathname + location.search + '#wb/' + spec.id + '/' + sid); b = sid; }
+      }
+    }
+    document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'book', page: 'book', entries: 'book', entry: 'book', role: 'roles', wb: 'book', week: 'commitments' }[r] || r)));
+    const render = () => { CUR = null; $('#app').innerHTML = (V[r] || V.book)(a, b); };
     render(); lockForViewer(); bindEditor(() => { render(); lockForViewer(); }); window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
@@ -377,7 +527,7 @@
     const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
     return { tokens: h.has('access_token'), code: q.has('code'), error: h.get('error_description') || q.get('error_description') || h.get('error') || q.get('error') };
   };
-  const cleanUrl = () => history.replaceState(null, '', location.pathname + '#today');
+  const cleanUrl = () => history.replaceState(null, '', location.pathname + '#book');
   async function boot() {
     if (CFG.supabaseUrl && CFG.supabaseKey) {
       const ua = urlAuth();
