@@ -102,6 +102,7 @@
     name: 'local',
     async load() { TABLES.forEach(t => S[t] = JSON.parse(localStorage.getItem('epb:' + t) || '[]')); },
     async put(t, row) { const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(row) : (a[i] = row); localStorage.setItem('epb:' + t, JSON.stringify(a)); return row; },
+    async patch(t, row, patch) { applyPatch(row, patch); return this.put(t, row); },
     async del(t, id) { S[t] = S[t].filter(r => r.id !== id); localStorage.setItem('epb:' + t, JSON.stringify(S[t])); },
     async bulk(t, rows) { for (const r of rows) await this.put(t, r); }
   };
@@ -109,14 +110,20 @@
     name: 'supabase',
     async load() { for (const t of TABLES) { const { data, error } = await sb.from(t).select('*'); if (error) throw error; S[t] = data; } },
     async put(t, row) {
-      // a blank payload is how a stale cache used to clobber life_dna. keep the stored answers.
+      // creates only. edits go through patch(), which cannot replace keys the app did not change.
       if ((t === 'pages' || t === 'forms') && row && isEmptyPayload(row.data)) {
         try { const found = await readMatch(t, row); if (found && !isEmptyPayload(found.data)) return remember(t, found); }
         catch (e) { console.error(e); }
       }
-      const { data, error } = await sb.from(t).upsert(row).select().single();
+      const { data, error } = await sb.from(t).insert(row).select().single();
       if (error) { toast('save failed: ' + error.message); throw error; }
       const a = S[t]; const i = a.findIndex(r => r.id === row.id); i < 0 ? a.push(data) : (a[i] = data); return data;
+    },
+    async patch(t, row, patch) {
+      const { data, error } = await sb.rpc('epb_merge_save', { p_table: t, p_id: row.id, p_patch: patch });
+      if (error) { toast('save failed: ' + error.message); throw error; }
+      adoptServerRow(row, data, pending[t + '\0' + row.id]);
+      return data;
     },
     async del(t, id) { const { error } = await sb.from(t).delete().eq('id', id); if (error) throw error; S[t] = S[t].filter(r => r.id !== id); },
     async bulk(t, rows) { if (!rows.length) return; const { data, error } = await sb.from(t).insert(rows).select(); if (error) throw error; S[t] = S[t].concat(data); }
@@ -126,6 +133,7 @@
     name: 'read-only',
     load: () => Remote.load(),
     async put(t, row) { const a = S[t]; if (!a.some(r => r.id === row.id)) a.push(row); return row; },
+    async patch(t, row, patch) { applyPatch(row, patch); return row; },
     async del() { toast('read-only: viewing ' + CFG.ownerName.split(' ')[0] + '\'s playbook'); },
     async bulk() {}
   };
@@ -145,7 +153,74 @@
     const top = $('#top'); top.parentNode.insertBefore(b, top.nextSibling);
   }
   const timers = {};
-  function saveSoon(t, row) { if (VIEWER) return; const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { try { await store.put(t, row); flash(); } catch (e) { console.error(e); } }, 500); }
+  const pending = {};
+  function applyPatch(row, patch) {
+    if (!row || !patch) return;
+    if (patch.data) {
+      if (!row.data || typeof row.data !== 'object' || Array.isArray(row.data)) row.data = {};
+      Object.assign(row.data, patch.data);
+    }
+    Object.keys(patch).forEach(k => { if (k !== 'data') row[k] = patch[k]; });
+  }
+  function adoptServerRow(row, fresh, pend) {
+    if (!row || !fresh) return;
+    if (fresh.data && typeof fresh.data === 'object' && !Array.isArray(fresh.data)) {
+      if (!row.data || typeof row.data !== 'object' || Array.isArray(row.data)) row.data = {};
+      Object.keys(fresh.data).forEach(k => {
+        if (pend && pend.data && Object.prototype.hasOwnProperty.call(pend.data, k)) return;
+        row.data[k] = fresh.data[k];
+      });
+    }
+    Object.keys(fresh).forEach(k => {
+      if (k === 'data') return;
+      if (pend && Object.prototype.hasOwnProperty.call(pend, k)) return;
+      row[k] = fresh[k];
+    });
+  }
+  function fieldPatch(cur, k) {
+    if (cur.obj === cur.row.data) return { data: { [k]: cur.obj[k] } };
+    return { [k]: cur.obj[k] };
+  }
+  function saveSoon(t, row, patch) {
+    if (VIEWER || !patch) return;
+    const key = t + '\0' + row.id;
+    const acc = pending[key] || (pending[key] = {});
+    if (patch.data) acc.data = Object.assign(acc.data || {}, patch.data);
+    Object.keys(patch).forEach(k => { if (k !== 'data') acc[k] = patch[k]; });
+    clearTimeout(timers[key]);
+    timers[key] = setTimeout(async () => {
+      const send = pending[key];
+      delete pending[key];
+      if (!send) return;
+      try { await store.patch(t, row, send); flash(); }
+      catch (e) {
+        console.error(e);
+        const again = pending[key] || (pending[key] = {});
+        if (send.data) again.data = Object.assign({}, send.data, again.data || {});
+        Object.keys(send).forEach(k => { if (k !== 'data' && !Object.prototype.hasOwnProperty.call(again, k)) again[k] = send[k]; });
+      }
+    }, 500);
+  }
+  let refreshTimer = 0;
+  async function refreshFromServer() {
+    if (!sb || store !== Remote) return;
+    for (const t of ['pages', 'forms', 'entries', 'commitments', 'sessions', 'role_sheets']) {
+      const { data, error } = await sb.from(t).select('*');
+      if (error || !Array.isArray(data)) continue;
+      data.forEach(fresh => {
+        const row = S[t].find(r => r.id === fresh.id);
+        if (!row) { S[t].push(fresh); return; }
+        adoptServerRow(row, fresh, pending[t + '\0' + row.id]);
+      });
+    }
+  }
+  function scheduleRefresh() {
+    if (!sb || store !== Remote) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { refreshFromServer().catch(e => console.error(e)); }, 300);
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleRefresh(); });
+  window.addEventListener('focus', scheduleRefresh);
   function flash() { const el = $('#savedflag'); if (el) { el.textContent = 'saved'; setTimeout(() => el.textContent = '', 1200); } }
   function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px;max-width:90vw;text-align:center'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); return el; }
 
@@ -216,17 +291,18 @@
       const t = e.target;
       if (t.id === 'sesswitch') { location.hash = '#wb/' + t.dataset.page + '/' + t.value; return; }
       if (!CUR) return;
-      if (t.dataset.row) { const k = t.dataset.row, i = +t.dataset.i; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); while (arr.length <= i) arr.push({}); arr[i][t.dataset.c] = t.value; }
-      else if (t.dataset.k) CUR.obj[t.dataset.k] = t.value;
+      let edited;
+      if (t.dataset.row) { edited = t.dataset.row; const i = +t.dataset.i; const arr = Array.isArray(CUR.obj[edited]) ? CUR.obj[edited] : (CUR.obj[edited] = []); while (arr.length <= i) arr.push({}); arr[i][t.dataset.c] = t.value; }
+      else if (t.dataset.k) { edited = t.dataset.k; CUR.obj[edited] = t.value; }
       else return;
       noteEdit();
-      saveSoon(CUR.table, CUR.row);
+      saveSoon(CUR.table, CUR.row, fieldPatch(CUR, edited));
     };
     app.onchange = app.oninput;
     app.onclick = e => {
-      const a = e.target.closest('[data-addrow]'); if (a && CUR) { const k = a.dataset.addrow; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); const f = allFields(CUR.def).find(x => x.k === k); while (arr.length < (f.min || 1)) arr.push({}); arr.push({}); noteEdit(); saveSoon(CUR.table, CUR.row); rerender(); return; }
-      const lc = e.target.closest('[data-libchk]'); if (lc && CUR) { const k = lc.dataset.libchk; CUR.obj[k] = CUR.obj[k] ? '' : dayKey(now().toISOString()); noteEdit(); saveSoon(CUR.table, CUR.row); rerender(); return; }
-      const r = e.target.closest('[data-rate]'); if (r && CUR) { const [k, n] = r.dataset.rate.split(':'); CUR.obj[k + '_rating'] = +n; noteEdit(); saveSoon(CUR.table, CUR.row); rerender(); return; }
+      const a = e.target.closest('[data-addrow]'); if (a && CUR) { const k = a.dataset.addrow; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); const f = allFields(CUR.def).find(x => x.k === k); while (arr.length < (f.min || 1)) arr.push({}); arr.push({}); noteEdit(); saveSoon(CUR.table, CUR.row, fieldPatch(CUR, k)); rerender(); return; }
+      const lc = e.target.closest('[data-libchk]'); if (lc && CUR) { const k = lc.dataset.libchk; CUR.obj[k] = CUR.obj[k] ? '' : dayKey(now().toISOString()); noteEdit(); saveSoon(CUR.table, CUR.row, fieldPatch(CUR, k)); rerender(); return; }
+      const r = e.target.closest('[data-rate]'); if (r && CUR) { const [k, n] = r.dataset.rate.split(':'); CUR.obj[k + '_rating'] = +n; noteEdit(); saveSoon(CUR.table, CUR.row, fieldPatch(CUR, k + '_rating')); rerender(); return; }
       const act = e.target.closest('[data-act]'); if (act) { if (VIEWER && WRITE_ACTS.includes(act.dataset.act)) return toast('read-only'); ACTIONS[act.dataset.act](act.dataset, act); }
     };
   }
@@ -493,7 +569,7 @@
 
   // ---------- actions ----------
   const ACTIONS = {
-    async toggle(d) { const c = S.commitments.find(x => x.id === d.id); c.status = isDone(c) ? 'scheduled' : 'done'; c.done_at = isDone(c) ? now().toISOString() : null; await store.put('commitments', c); route(); },
+    async toggle(d) { const c = S.commitments.find(x => x.id === d.id); c.status = isDone(c) ? 'scheduled' : 'done'; c.done_at = isDone(c) ? now().toISOString() : null; await store.patch('commitments', c, { status: c.status, done_at: c.done_at }); route(); },
     async newcommit() { const ns = nextSession(); const prior = ns ? sessionsSorted().filter(s => s.number < ns.number).pop() : null; const c = { id: uuid(), session_id: (prior || ns || {}).id || null, title: 'new commitment', who: 'James', status: 'todo', sort: S.commitments.length, source: '', notes: '' }; await store.put('commitments', c); location.hash = '#commit/' + c.id; },
     async delcommit(d) { if (!confirm('delete this commitment?')) return; await store.del('commitments', d.id); location.hash = '#commitments'; },
     async newsession(d) { const last = sessionsSorted().pop(); const start = last ? new Date(new Date(last.starts_at).getTime() + 14 * 864e5) : now(); const s = { id: uuid(), number: (last ? last.number : 0) + 1, starts_at: start.toISOString(), minutes: 30, status: 'booked', coach: 'MarieCris Beygel', notes: '', links: {} }; await store.put('sessions', s); await ensureForm(s.id, 'return_to_coach'); location.hash = d && d.back ? '#wb/' + d.back + '/' + s.id : '#session/' + s.id; },
@@ -501,9 +577,9 @@
     async newrole() { const n = prompt('team member name?'); if (!n) return; const r = { id: uuid(), person: n, role: '', reports_to: '', description: '', critical_factors: [], critical_numbers: [], lag_kpis: [], last_week: '' }; await store.put('role_sheets', r); location.hash = '#role/' + r.id; },
     async delrole(d) { if (!confirm('delete this role sheet?')) return; await store.del('role_sheets', d.id); location.hash = '#roles'; },
     async snapshot() { const d = (pageRow('pillars') || {}).data || {}; const ratings = {}; PILLARS.forEach(([k]) => { if (d[k + '_rating']) ratings[k] = d[k + '_rating']; }); await store.put('pillar_snapshots', { id: uuid(), taken_at: now().toISOString(), ratings }); toast('ratings filed in history'); route(); },
-    libtoday(d) { if (!CUR || !d.k) return; const v = dayKey(now().toISOString()); CUR.obj[d.k] = v; const input = document.querySelector('[data-k="' + d.k + '"]'); if (input) input.value = v; noteEdit(); saveSoon(CUR.table, CUR.row); },
+    libtoday(d) { if (!CUR || !d.k) return; const v = dayKey(now().toISOString()); CUR.obj[d.k] = v; const input = document.querySelector('[data-k="' + d.k + '"]'); if (input) input.value = v; noteEdit(); saveSoon(CUR.table, CUR.row, fieldPatch(CUR, d.k)); },
     pdfwb(d, el) { const spec = BOOK.find(p => p.id === d.id); const r = pageRow(spec.key); const fields = spec.fields || [goalsField(spec.special)]; makePDF([genericPage({ title: spec.title, page: spec.num, sub: spec.sub, fields: fields }, r.data)], fileName(spec.title + ' ' + spec.num), el, 'wb'); },
-    async actions2commit(d) { const r = formFor(d.sid, 'session_focus_plan'); let n = 0; for (const g of [1, 2, 3]) for (const a of (r.data['g' + g + '_actions'] || [])) { if (!a.action || a._c) continue; a._c = 1; n++; await store.put('commitments', { id: uuid(), session_id: d.sid, title: a.action, who: 'James', status: 'todo', due_at: a.fortnight ? new Date(a.fortnight + 'T17:00:00').toISOString() : null, source: 'p46 goal ' + g + ': ' + (r.data['g' + g + '_goal'] || ''), notes: '', sort: S.commitments.length }); } await store.put('forms', r); toast(n + ' commitment' + (n === 1 ? '' : 's') + ' added'); },
+    async actions2commit(d) { const r = formFor(d.sid, 'session_focus_plan'); let n = 0; const data = {}; for (const g of [1, 2, 3]) { const key = 'g' + g + '_actions'; for (const a of (r.data[key] || [])) { if (!a.action || a._c) continue; a._c = 1; n++; data[key] = r.data[key]; await store.put('commitments', { id: uuid(), session_id: d.sid, title: a.action, who: 'James', status: 'todo', due_at: a.fortnight ? new Date(a.fortnight + 'T17:00:00').toISOString() : null, source: 'p46 goal ' + g + ': ' + (r.data['g' + g + '_goal'] || ''), notes: '', sort: S.commitments.length }); } } if (n) await store.patch('forms', r, { data }); toast(n + ' commitment' + (n === 1 ? '' : 's') + ' added'); },
     pdf(d, el) { const r = S.forms.find(f => f.id === d.fid); makePDF([formPage(r)], fileName(FORMS[r.kind].short, S.sessions.find(s => s.id === r.session_id)), el, 'form'); },
     pack(d, el) { const s = S.sessions.find(x => x.id === d.sid); (async () => {
       if (d.pack === 'pre') { const r = await ensureForm(s.id, 'return_to_coach'); makePDF([formPage(r), commitPage(s)], fileName('Pre-session pack', s), el, 'pack-pre'); }
@@ -517,13 +593,13 @@
   };
   document.addEventListener('change', async e => {
     const t = e.target;
-    if (t.matches('[data-act-status]')) { const r = S.forms.find(f => f.id === t.dataset.fid); r.status = t.value; if (t.value === 'sent_by_james') r.data._sent_at = now().toISOString(); noteEdit(); await store.put('forms', r); flash(); }
+    if (t.matches('[data-act-status]')) { const r = S.forms.find(f => f.id === t.dataset.fid); r.status = t.value; const patch = { status: r.status }; if (t.value === 'sent_by_james') { r.data._sent_at = now().toISOString(); patch.data = { _sent_at: r.data._sent_at }; } noteEdit(); await store.patch('forms', r, patch); flash(); }
     if (t.id === 'tzsel') { localStorage.setItem('epb:tz', t.value); TZ.here = t.value; toast('time zone set'); }
   });
   document.addEventListener('input', e => {
     const t = e.target;
-    const ce = t.closest('#cedit'); if (ce && t.dataset.ck) { const c = S.commitments.find(x => x.id === ce.dataset.id); const k = t.dataset.ck; c[k] = t.type === 'datetime-local' ? fromInput(t.value) : (k === 'session_id' && !t.value ? null : t.value); if (k === 'status') c.done_at = t.value === 'done' ? now().toISOString() : null; saveSoon('commitments', c); }
-    const se = t.closest('#sedit'); if (se && t.dataset.sk) { const s = S.sessions.find(x => x.id === se.dataset.id); s[t.dataset.sk] = t.type === 'datetime-local' ? fromInput(t.value) : t.value; saveSoon('sessions', s); }
+    const ce = t.closest('#cedit'); if (ce && t.dataset.ck) { const c = S.commitments.find(x => x.id === ce.dataset.id); const k = t.dataset.ck; c[k] = t.type === 'datetime-local' ? fromInput(t.value) : (k === 'session_id' && !t.value ? null : t.value); const patch = { [k]: c[k] }; if (k === 'status') { c.done_at = t.value === 'done' ? now().toISOString() : null; patch.done_at = c.done_at; } saveSoon('commitments', c, patch); }
+    const se = t.closest('#sedit'); if (se && t.dataset.sk) { const s = S.sessions.find(x => x.id === se.dataset.id); const k = t.dataset.sk; s[k] = t.type === 'datetime-local' ? fromInput(t.value) : t.value; saveSoon('sessions', s, { [k]: s[k] }); }
   });
 
   // ---------- PDF (handbook page look) ----------
