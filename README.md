@@ -6,7 +6,7 @@ static single-page app. plain HTML/JS, no build step. vendored libs are pinned: 
 - the app never sends anything. PDFs are offered as download / share sheet, and James chooses where they go.
 
 ## screens
-today (next session, p48 due, this week's commitments) · commit (tracker: who, slot, due, status) · sessions (per session: p48 RETURN TO COACH, p46 SESSION FOCUS PLAN, p47 STOP/START/CONTINUE, pre + post PDF packs) · handbook (p4 library, p6-7 life board, p11-15 Life DNA, p16-17 pillars + rating history, p18 bank zone, p20 branding, p22-29 unpacking + M.A.I.A, p30-45 mentoring) · roles (role sheets + CSV/PDF for MarieCris) · progress · settings (time zone).
+workbook (home, `#book`): the handbook in page order. Each page is the form itself (text, ratings, dates, repeating rows), saved per user. p4 library, p6 goals, p7 gratitude, p11–p15 Life DNA, p16–p17 pillars with 90-day rating history, p18 bank zone, p20 branding, p22–29 unpacking, p30–45 mentoring, and per session p46 session focus plan, p47 reflection, p48 return to coach (PDF download / share sheet only). commitments (the checklist) and role sheets are their own sections, not the home screen. this week, progress, settings and sessions sit under the workbook list.
 
 ## preview on the box
     cd /workspace/empire-builder/app/empire-playbook && python3 -m http.server 8787 --bind 127.0.0.1
