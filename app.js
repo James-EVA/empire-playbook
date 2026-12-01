@@ -147,7 +147,7 @@
   const timers = {};
   function saveSoon(t, row) { if (VIEWER) return; const key = t + row.id; clearTimeout(timers[key]); timers[key] = setTimeout(async () => { try { await store.put(t, row); flash(); } catch (e) { console.error(e); } }, 500); }
   function flash() { const el = $('#savedflag'); if (el) { el.textContent = 'saved'; setTimeout(() => el.textContent = '', 1200); } }
-  function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); }
+  function toast(m) { const el = document.createElement('div'); el.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;z-index:40;font-size:14px;max-width:90vw;text-align:center'; el.textContent = m; document.body.appendChild(el); setTimeout(() => el.remove(), 2600); return el; }
 
   async function seedIfEmpty() {
     if (VIEWER || S.sessions.length) return;
@@ -219,6 +219,7 @@
       if (t.dataset.row) { const k = t.dataset.row, i = +t.dataset.i; const arr = Array.isArray(CUR.obj[k]) ? CUR.obj[k] : (CUR.obj[k] = []); while (arr.length <= i) arr.push({}); arr[i][t.dataset.c] = t.value; }
       else if (t.dataset.k) CUR.obj[t.dataset.k] = t.value;
       else return;
+      noteEdit();
       saveSoon(CUR.table, CUR.row);
     };
     app.onchange = app.oninput;
@@ -500,23 +501,23 @@
     async newrole() { const n = prompt('team member name?'); if (!n) return; const r = { id: uuid(), person: n, role: '', reports_to: '', description: '', critical_factors: [], critical_numbers: [], lag_kpis: [], last_week: '' }; await store.put('role_sheets', r); location.hash = '#role/' + r.id; },
     async delrole(d) { if (!confirm('delete this role sheet?')) return; await store.del('role_sheets', d.id); location.hash = '#roles'; },
     async snapshot() { const d = (pageRow('pillars') || {}).data || {}; const ratings = {}; PILLARS.forEach(([k]) => { if (d[k + '_rating']) ratings[k] = d[k + '_rating']; }); await store.put('pillar_snapshots', { id: uuid(), taken_at: now().toISOString(), ratings }); toast('ratings filed in history'); route(); },
-    libtoday(d) { if (!CUR || !d.k) return; const v = dayKey(now().toISOString()); CUR.obj[d.k] = v; const input = document.querySelector('[data-k="' + d.k + '"]'); if (input) input.value = v; saveSoon(CUR.table, CUR.row); },
-    pdfwb(d) { const spec = BOOK.find(p => p.id === d.id); const r = pageRow(spec.key); const fields = spec.fields || [goalsField(spec.special)]; makePDF([genericPage({ title: spec.title, page: spec.num, sub: spec.sub, fields: fields }, r.data)], fileName(spec.title + ' ' + spec.num)); },
+    libtoday(d) { if (!CUR || !d.k) return; const v = dayKey(now().toISOString()); CUR.obj[d.k] = v; const input = document.querySelector('[data-k="' + d.k + '"]'); if (input) input.value = v; noteEdit(); saveSoon(CUR.table, CUR.row); },
+    pdfwb(d, el) { const spec = BOOK.find(p => p.id === d.id); const r = pageRow(spec.key); const fields = spec.fields || [goalsField(spec.special)]; makePDF([genericPage({ title: spec.title, page: spec.num, sub: spec.sub, fields: fields }, r.data)], fileName(spec.title + ' ' + spec.num), el); },
     async actions2commit(d) { const r = formFor(d.sid, 'session_focus_plan'); let n = 0; for (const g of [1, 2, 3]) for (const a of (r.data['g' + g + '_actions'] || [])) { if (!a.action || a._c) continue; a._c = 1; n++; await store.put('commitments', { id: uuid(), session_id: d.sid, title: a.action, who: 'James', status: 'todo', due_at: a.fortnight ? new Date(a.fortnight + 'T17:00:00').toISOString() : null, source: 'p46 goal ' + g + ': ' + (r.data['g' + g + '_goal'] || ''), notes: '', sort: S.commitments.length }); } await store.put('forms', r); toast(n + ' commitment' + (n === 1 ? '' : 's') + ' added'); },
-    pdf(d) { const r = S.forms.find(f => f.id === d.fid); makePDF([formPage(r)], fileName(FORMS[r.kind].short, S.sessions.find(s => s.id === r.session_id))); },
-    pack(d) { const s = S.sessions.find(x => x.id === d.sid); (async () => {
-      if (d.pack === 'pre') { const r = await ensureForm(s.id, 'return_to_coach'); makePDF([formPage(r), commitPage(s)], fileName('Pre-session pack', s)); }
-      else { const a = await ensureForm(s.id, 'session_focus_plan'), b = await ensureForm(s.id, 'reflection'); makePDF([formPage(a), formPage(b)], fileName('Post-session pack', s)); } })(); },
-    pdfpage(d) { const r = pageRow(d.key); makePDF([pagePage(d.key, r.data)], fileName(PAGES[d.key].title)); },
-    pdfentry(d) { const r = S.entries.find(e => e.id === d.id); makePDF([genericPage(ENTRIES[r.kind], r.data)], fileName(ENTRIES[r.kind].title + ' ' + (r.data.date || ''))); },
-    rolespdf() { makePDF(S.role_sheets.map(r => genericPage(Object.assign({}, ROLE, { title: 'ROLE SHEET · ' + r.person }), r)), fileName('Role sheets')); },
-    rolescsv() { const cols = ['person', 'role', 'reports_to', 'description', 'critical_factors', 'critical_numbers', 'lag_kpis', 'week_of', 'last_week']; const flat = v => Array.isArray(v) ? v.filter(x => Object.values(x).some(Boolean)).map(x => Object.values(x).filter(Boolean).join(' | ')).join('; ') : (v || ''); const q = v => '"' + String(v).replace(/"/g, '""') + '"'; const csv = [cols.join(',')].concat(S.role_sheets.map(r => cols.map(c => q(flat(r[c]))).join(','))).join('\n'); offerFile(new Blob([csv], { type: 'text/csv' }), 'James-Russell_Role-sheets.csv'); },
-    exportjson() { offerFile(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }), 'empire-playbook-backup.json'); },
+    pdf(d, el) { const r = S.forms.find(f => f.id === d.fid); makePDF([formPage(r)], fileName(FORMS[r.kind].short, S.sessions.find(s => s.id === r.session_id)), el); },
+    pack(d, el) { const s = S.sessions.find(x => x.id === d.sid); (async () => {
+      if (d.pack === 'pre') { const r = await ensureForm(s.id, 'return_to_coach'); makePDF([formPage(r), commitPage(s)], fileName('Pre-session pack', s), el); }
+      else { const a = await ensureForm(s.id, 'session_focus_plan'), b = await ensureForm(s.id, 'reflection'); makePDF([formPage(a), formPage(b)], fileName('Post-session pack', s), el); } })(); },
+    pdfpage(d, el) { const r = pageRow(d.key); makePDF([pagePage(d.key, r.data)], fileName(PAGES[d.key].title), el); },
+    pdfentry(d, el) { const r = S.entries.find(e => e.id === d.id); makePDF([genericPage(ENTRIES[r.kind], r.data)], fileName(ENTRIES[r.kind].title + ' ' + (r.data.date || '')), el); },
+    rolespdf(_d, el) { makePDF(S.role_sheets.map(r => genericPage(Object.assign({}, ROLE, { title: 'ROLE SHEET · ' + r.person }), r)), fileName('Role sheets'), el); },
+    rolescsv(_d, el) { const cols = ['person', 'role', 'reports_to', 'description', 'critical_factors', 'critical_numbers', 'lag_kpis', 'week_of', 'last_week']; const flat = v => Array.isArray(v) ? v.filter(x => Object.values(x).some(Boolean)).map(x => Object.values(x).filter(Boolean).join(' | ')).join('; ') : (v || ''); const q = v => '"' + String(v).replace(/"/g, '""') + '"'; const csv = [cols.join(',')].concat(S.role_sheets.map(r => cols.map(c => q(flat(r[c]))).join(','))).join('\n'); showFile(new Blob([csv], { type: 'text/csv' }), 'James-Russell_Role-sheets.csv', el); },
+    exportjson(_d, el) { showFile(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }), 'empire-playbook-backup.json', el); },
     async signout() { await sb.auth.signOut(); location.reload(); }
   };
   document.addEventListener('change', async e => {
     const t = e.target;
-    if (t.matches('[data-act-status]')) { const r = S.forms.find(f => f.id === t.dataset.fid); r.status = t.value; if (t.value === 'sent_by_james') r.data._sent_at = now().toISOString(); await store.put('forms', r); flash(); }
+    if (t.matches('[data-act-status]')) { const r = S.forms.find(f => f.id === t.dataset.fid); r.status = t.value; if (t.value === 'sent_by_james') r.data._sent_at = now().toISOString(); noteEdit(); await store.put('forms', r); flash(); }
     if (t.id === 'tzsel') { localStorage.setItem('epb:tz', t.value); TZ.here = t.value; toast('time zone set'); }
   });
   document.addEventListener('input', e => {
@@ -559,21 +560,130 @@
       <table><tr><th>Daily</th><th>Weekly</th><th>Monthly</th></tr><tr><td>${esc(d[k + '_daily'] || '')}&nbsp;</td><td>${esc(d[k + '_weekly'] || '')}&nbsp;</td><td>${esc(d[k + '_monthly'] || '')}&nbsp;</td></tr></table></div>`).join('')}${hbFoot()}</div>`;
     return half(PILLARS.slice(0, 4), 'p16') + half(PILLARS.slice(4), 'p17');
   }
-  async function makePDF(pages, name) {
-    const root = document.createElement('div'); root.innerHTML = pages.join('');
-    toast('making PDF…');
-    const blob = await html2pdf().set({ margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, windowWidth: 794, scrollX: 0, scrollY: 0 }, jsPDF: { unit: 'px', format: [794, 1123], hotfixes: ['px_scaling'] }, pagebreak: { mode: ['css'], after: '.hb' } }).from(root).outputPdf('blob');
-    window.EPB_LAST_PDF = { name, size: blob.size };
-    offerFile(blob, name);
+  // an edit makes the last PDF stale. clear it; the next "make PDF" draws a new one.
+  let previewGen = 0, buildToken = 0, building = false;
+  function forgetPreview() {
+    previewGen++;
+    const slot = document.getElementById('pdfprev');
+    if (slot) slot.remove();
   }
-  function offerFile(blob, name) {
-    const url = URL.createObjectURL(blob); const file = new File([blob], name, { type: blob.type });
-    const canShare = navigator.canShare && navigator.canShare({ files: [file] });
-    const m = $('#modal'); m.hidden = false;
-    m.innerHTML = `<div class="sheet"><b>${esc(name)}</b><p class="muted">ready. nothing has been sent. you choose where it goes.</p>
-      <div class="row"><a class="btn" id="dl" href="${url}" download="${esc(name)}">download</a>${canShare ? '<button class="btn ghost" id="sh">share… (WhatsApp)</button>' : ''}<span class="sp"></span><button class="btn ghost" id="cl">close</button></div></div>`;
-    $('#cl').onclick = () => { m.hidden = true; m.innerHTML = ''; };
-    if (canShare) $('#sh').onclick = () => navigator.share({ files: [file], title: name }).catch(() => {});
+  function noteEdit() { if (building || document.getElementById('pdfprev')) forgetPreview(); }
+  function iosDevice() {
+    const ua = navigator.userAgent || '';
+    if (/iPad|iPhone|iPod/.test(ua)) return true;
+    return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  }
+  function asFile(blob, name) {
+    let type = blob.type;
+    if (!type || type === 'application/octet-stream') {
+      if (/\.pdf$/i.test(name)) type = 'application/pdf';
+      else if (/\.csv$/i.test(name)) type = 'text/csv';
+      else type = 'application/json';
+    }
+    return new File([blob], name, { type });
+  }
+  function canShareFile(file) {
+    try { return !!(navigator.canShare && navigator.canShare({ files: [file] })); }
+    catch (e) { return false; }
+  }
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  async function shareFile(blob, name) {
+    const file = asFile(blob, name);
+    if (canShareFile(file)) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    downloadBlob(blob, name);
+  }
+  async function downloadFile(blob, name) {
+    const file = asFile(blob, name);
+    // Safari, including the installed PWA, ignores <a download> for a blob PDF.
+    if (iosDevice() && canShareFile(file)) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    downloadBlob(blob, name);
+  }
+  function imagesFromCanvas(canvas) {
+    if (!canvas || !canvas.width || !canvas.height) return [];
+    const sliceH = Math.max(1, Math.floor(canvas.width * (1123 / 794)));
+    const maxW = 900;
+    const scale = Math.min(1, maxW / canvas.width);
+    const imgs = [];
+    for (let i = 0, sy = 0; sy < canvas.height; i++, sy += sliceH) {
+      const sh = Math.min(sliceH, canvas.height - sy);
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(canvas.width * scale));
+      c.height = Math.max(1, Math.round(sh * scale));
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, c.width, c.height);
+      const img = new Image();
+      img.src = c.toDataURL('image/jpeg', 0.86);
+      img.alt = 'PDF page ' + (i + 1);
+      imgs.push(img);
+    }
+    return imgs;
+  }
+  function showPreview(blob, name, anchor, images) {
+    const slot = document.createElement('div');
+    slot.id = 'pdfprev'; slot.className = 'pdfprev';
+    slot.dataset.name = name; slot.dataset.bytes = String(blob.size);
+    const row = document.createElement('div'); row.className = 'row';
+    const dl = document.createElement('button');
+    dl.type = 'button'; dl.className = 'btn'; dl.id = 'pdfdl'; dl.textContent = 'download';
+    dl.onclick = e => { e.preventDefault(); e.stopPropagation(); downloadFile(blob, name); };
+    const sh = document.createElement('button');
+    sh.type = 'button'; sh.className = 'btn ghost'; sh.id = 'pdfsh'; sh.textContent = 'share…';
+    sh.onclick = e => { e.preventDefault(); e.stopPropagation(); shareFile(blob, name); };
+    row.append(dl, sh);
+    const note = document.createElement('p'); note.className = 'muted';
+    note.textContent = name + '. Nothing is sent. You choose where it goes.';
+    slot.append(row, note);
+    if (images) {
+      const frame = document.createElement('div'); frame.className = 'pdfprev-frame';
+      if (images.length) images.forEach(img => frame.appendChild(img));
+      else { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Preview could not be drawn. Download or share the file.'; frame.appendChild(p); }
+      slot.appendChild(frame);
+    }
+    const old = document.getElementById('pdfprev'); if (old) old.remove();
+    const host = anchor && anchor.closest && anchor.closest('.row');
+    if (host && host.parentNode) host.parentNode.insertBefore(slot, host.nextSibling);
+    else $('#app').appendChild(slot);
+    slot.scrollIntoView({ block: 'nearest' });
+  }
+  function showFile(blob, name, anchor) { showPreview(blob, name, anchor, null); }
+  async function makePDF(pages, name, anchor) {
+    const gen = ++previewGen;
+    const mine = ++buildToken;
+    building = true;
+    const root = document.createElement('div'); root.innerHTML = pages.join('');
+    const busy = toast('making PDF…');
+    try {
+      // page images, not a blob iframe: iOS Safari (and the home-screen app) will not paint a PDF blob.
+      const worker = html2pdf().set({ margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, windowWidth: 794, scrollX: 0, scrollY: 0 }, jsPDF: { unit: 'px', format: [794, 1123], hotfixes: ['px_scaling'] }, pagebreak: { mode: ['css'], after: '.hb' } }).from(root);
+      const blob = await worker.outputPdf('blob');
+      if (gen !== previewGen) return;
+      let images = [];
+      try { images = imagesFromCanvas(await worker.get('canvas')); }
+      catch (e) { console.error(e); }
+      if (gen !== previewGen) return;
+      window.EPB_LAST_PDF = { name, size: blob.size };
+      showPreview(blob, name, anchor, images);
+    } catch (e) {
+      console.error(e);
+      if (gen === previewGen) toast('could not make the PDF');
+    } finally {
+      if (busy) busy.remove();
+      if (mine === buildToken) building = false;
+    }
   }
 
   // ---------- router ----------
@@ -605,7 +715,7 @@
       }
     }
     document.querySelectorAll('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === ({ commit: 'commitments', session: 'sessions', form: 'book', page: 'book', entries: 'book', entry: 'book', role: 'roles', wb: 'book', week: 'commitments' }[r] || r)));
-    const render = () => { CUR = null; $('#app').innerHTML = (V[r] || V.book)(a, b); };
+    const render = () => { forgetPreview(); CUR = null; $('#app').innerHTML = (V[r] || V.book)(a, b); };
     render(); lockForViewer(); bindEditor(() => { render(); lockForViewer(); }); window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
