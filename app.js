@@ -668,7 +668,10 @@
     const busy = toast('making PDF…');
     try {
       // page images, not a blob iframe: iOS Safari (and the home-screen app) will not paint a PDF blob.
-      const worker = html2pdf().set({ margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, windowWidth: 794, scrollX: 0, scrollY: 0 }, jsPDF: { unit: 'px', format: [794, 1123], hotfixes: ['px_scaling'] }, pagebreak: { mode: ['css'], after: '.hb' } }).from(root);
+      // x/y must be 0. html2pdf centers the page in the live viewport, so on a tablet or desktop
+      // the measured left is (viewport - 794) / 2. The clone is drawn in a 794px window, where that
+      // same page sits at 0. Keeping the live offset shifts the page off the canvas and clips it.
+      const worker = html2pdf().set({ margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, x: 0, y: 0, scrollX: 0, scrollY: 0, windowWidth: 794, windowHeight: 11230 }, jsPDF: { unit: 'px', format: [794, 1123], hotfixes: ['px_scaling'] }, pagebreak: { mode: ['css'], after: '.hb' } }).from(root);
       const blob = await worker.outputPdf('blob');
       if (gen !== previewGen) return;
       let images = [];
