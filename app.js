@@ -908,23 +908,119 @@
   window.addEventListener('hashchange', route);
 
   // ---------- boot ----------
-  // auth notes (fix 30 Nov): flowType 'implicit' so the emailed link carries the session itself (works in any browser,
-  // no PKCE code_verifier needed). the 6-digit code is the main path: it works even if the link opens in another app.
+  // auth notes (2 Dec): PKCE, not implicit. Implicit sessions have no refresh token, so the next
+  // visit after the access token expires is a full sign-in again. The 6-digit code still works in
+  // any browser. A magic link only finishes in the browser that asked for it.
+  // The session is written to localStorage, a cookie, and IndexedDB. iPhone Chrome/Safari often
+  // drop localStorage when the app is closed; the other two copies put it back.
+  function cookieBase(key) {
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 33 + key.charCodeAt(i)) >>> 0;
+    return 'epba' + h.toString(36);
+  }
+  function cookieSecure() { return location.protocol === 'https:' ? '; Secure' : ''; }
+  function writeAuthCookie(key, value) {
+    const base = cookieBase(key), secure = cookieSecure();
+    const enc = encodeURIComponent(value), size = 3000, n = Math.max(1, Math.ceil(enc.length / size));
+    for (let i = 0; i < n; i++) document.cookie = base + '.' + i + '=' + enc.slice(i * size, (i + 1) * size) + '; Max-Age=31536000; Path=/; SameSite=Lax' + secure;
+    document.cookie = base + '.n=' + n + '; Max-Age=31536000; Path=/; SameSite=Lax' + secure;
+    for (let i = n; i < n + 6; i++) document.cookie = base + '.' + i + '=; Max-Age=0; Path=/' + secure;
+  }
+  function readAuthCookie(key) {
+    const raw = typeof document.cookie === 'string' ? document.cookie : '';
+    if (!raw) return null;
+    const base = cookieBase(key), map = {};
+    raw.split('; ').forEach(p => { const i = p.indexOf('='); if (i > 0) map[p.slice(0, i)] = p.slice(i + 1); });
+    const n = parseInt(map[base + '.n'] || '0', 10);
+    if (!n) return null;
+    let enc = '';
+    for (let i = 0; i < n; i++) { if (map[base + '.' + i] == null) return null; enc += map[base + '.' + i]; }
+    try { return decodeURIComponent(enc); } catch (e) { return null; }
+  }
+  function clearAuthCookie(key) {
+    const base = cookieBase(key), secure = cookieSecure();
+    document.cookie = base + '.n=; Max-Age=0; Path=/' + secure;
+    for (let i = 0; i < 8; i++) document.cookie = base + '.' + i + '=; Max-Age=0; Path=/' + secure;
+  }
+  function authIdb() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('no idb')); return; }
+      const req = indexedDB.open('epb-auth', 1);
+      req.onupgradeneeded = () => { const db = req.result; if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv'); };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function idbAuthGet(key) {
+    if (!window.indexedDB) return Promise.resolve(null);
+    return authIdb().then(db => new Promise((resolve, reject) => {
+      const req = db.transaction('kv', 'readonly').objectStore('kv').get(key);
+      req.onsuccess = () => resolve(req.result == null ? null : String(req.result));
+      req.onerror = () => reject(req.error);
+    })).catch(() => null);
+  }
+  function idbAuthSet(key, value) {
+    if (!window.indexedDB) return Promise.resolve();
+    return authIdb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(String(value), key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    })).catch(() => {});
+  }
+  function idbAuthDel(key) {
+    if (!window.indexedDB) return Promise.resolve();
+    return authIdb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    })).catch(() => {});
+  }
+  const authStorage = {
+    async getItem(key) {
+      let local = null;
+      try { local = localStorage.getItem(key); } catch (e) {}
+      if (local) return local;
+      let cookie = null;
+      try { cookie = readAuthCookie(key); } catch (e) {}
+      if (cookie) { try { localStorage.setItem(key, cookie); } catch (e) {} return cookie; }
+      const idb = await idbAuthGet(key);
+      if (idb) { try { localStorage.setItem(key, idb); } catch (e) {} try { writeAuthCookie(key, idb); } catch (e) {} return idb; }
+      return null;
+    },
+    async setItem(key, value) {
+      try { localStorage.setItem(key, value); } catch (e) {}
+      try { writeAuthCookie(key, value); } catch (e) {}
+      await idbAuthSet(key, value);
+    },
+    async removeItem(key) {
+      try { localStorage.removeItem(key); } catch (e) {}
+      try { clearAuthCookie(key); } catch (e) {}
+      await idbAuthDel(key);
+    }
+  };
   const urlAuth = () => {
     const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
-    return { tokens: h.has('access_token'), code: q.has('code'), error: h.get('error_description') || q.get('error_description') || h.get('error') || q.get('error') };
+    return { tokens: h.has('access_token'), refresh: h.get('refresh_token') || '', access: h.get('access_token') || '', code: q.has('code'), error: h.get('error_description') || q.get('error_description') || h.get('error') || q.get('error') };
   };
   const cleanUrl = () => history.replaceState(null, '', location.pathname + '#book');
+  const authRedirect = () => location.origin + location.pathname;
   async function boot() {
     if (CFG.supabaseUrl && CFG.supabaseKey) {
       const ua = urlAuth();
-      sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' } });
-      const { data: { session }, error } = await sb.auth.getSession();
+      sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce', storage: authStorage } });
+      let { data: { session }, error } = await sb.auth.getSession();
+      if (!session && ua.tokens && ua.access && ua.refresh) {
+        const restored = await sb.auth.setSession({ access_token: ua.access, refresh_token: ua.refresh });
+        session = restored.data && restored.data.session;
+        error = restored.error || error;
+      }
       if (ua.tokens || ua.code || ua.error) cleanUrl();
       if (!session) {
         let msg = '';
-        if (ua.error) msg = 'that link didn\'t work (' + ua.error.replace(/\+/g, ' ') + '). use the code from the email, or get a new one.';
-        else if (ua.code) msg = 'that link was from the old sign-in and can\'t finish here. get a new code below.';
+        if (ua.error) msg = 'that sign-in didn\'t work (' + ua.error.replace(/\+/g, ' ') + '). use Google, or the code from the email.';
+        else if (ua.code) msg = 'that link can only finish in the browser that asked for it. use the code from the email, or continue with Google.';
         else if (error) msg = error.message;
         return loginView(msg);
       }
@@ -937,6 +1033,10 @@
     const em = (session.user.email || '').toLowerCase();
     const isOwner = em === CFG.ownerEmail.toLowerCase();
     VIEWER = !isOwner && (CFG.viewerEmails || []).map(x => x.toLowerCase()).includes(em);
+    if (isOwner && session.user.id && String(session.user.id).indexOf('601c8e91') !== 0) {
+      await sb.auth.signOut();
+      return loginView('that Google sign-in did not match the existing playbook. use the email code.');
+    }
     if (!isOwner && !VIEWER) { await sb.auth.signOut(); return loginView('that account is not allowed.'); }
     localStorage.setItem('epb:email', em);
     store = VIEWER ? ReadOnly : Remote; $('#mode').textContent = VIEWER ? 'read-only' : 'synced'; $('#nav').style.display = '';
@@ -949,21 +1049,31 @@
     const allowed = [CFG.ownerEmail].concat(CFG.viewerEmails || []);
     const last = localStorage.getItem('epb:email');
     const pre = allowed.includes(last) ? last : CFG.ownerEmail;
-    $('#app').innerHTML = `<h1>sign in</h1><div class="card"><label class="f" for="em">your email</label>
+    $('#app').innerHTML = `<h1>sign in</h1><div class="card">
+      <button class="btn" id="google" type="button" style="width:100%">continue with Google</button>
+      <p class="muted" id="gst"></p>
+      <p class="muted" style="text-align:center;margin:14px 0 4px">or use an email code</p>
+      <label class="f" for="em">your email</label>
       <select id="em">${allowed.map(x => `<option ${x === pre ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       <p>we'll email you a 6-digit code (and a link).</p>
       ${msg ? `<p class="muted" id="lmsg">${esc(msg)}</p>` : ''}
-      <button class="btn" id="go">email me a code</button><p class="muted" id="st"></p>
+      <button class="btn ghost" id="go" type="button">email me a code</button><p class="muted" id="st"></p>
       <label class="f" for="otp">code from the email</label>
       <input id="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="10" placeholder="123456">
-      <div class="row" style="margin-top:10px"><button class="btn" id="vf">sign in</button></div>
-      <p class="muted">the code works in any browser. tapping the link also works if it opens in this browser.</p></div>`;
-    const go = $('#go'), st = $('#st');
+      <div class="row" style="margin-top:10px"><button class="btn" id="vf" type="button">sign in</button></div>
+      <p class="muted">the code works in any browser. the link only finishes in this browser. once you're in, you stay in.</p></div>`;
+    const go = $('#go'), st = $('#st'), gst = $('#gst');
+    $('#google').onclick = async () => {
+      const btn = $('#google');
+      btn.disabled = true; gst.textContent = 'opening Google…';
+      const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: authRedirect(), queryParams: { login_hint: $('#em').value, prompt: 'select_account' } } });
+      if (error) { btn.disabled = false; gst.textContent = error.message; }
+    };
     const tick = () => { const s = Math.ceil((cooldownUntil - Date.now()) / 1000); if (s > 0) { go.disabled = true; go.textContent = 'sent. new code in ' + s + 's'; setTimeout(tick, 1000); } else { go.disabled = false; go.textContent = 'email me a code'; } };
     tick();
     go.onclick = async () => {
       if (go.disabled) return; go.disabled = true; st.textContent = 'sending…';
-      const { error } = await sb.auth.signInWithOtp({ email: $('#em').value, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+      const { error } = await sb.auth.signInWithOtp({ email: $('#em').value, options: { emailRedirectTo: authRedirect(), shouldCreateUser: true } });
       const wait = error && /after (\d+) seconds/.exec(error.message || '');
       cooldownUntil = Date.now() + (wait ? +wait[1] : 60) * 1000;
       st.textContent = error ? (wait ? 'a code was sent recently. check your inbox, or wait ' + wait[1] + 's.' : error.message) : 'sent. check your inbox for the code.';
